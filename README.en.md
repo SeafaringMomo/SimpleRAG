@@ -51,16 +51,21 @@ Open `http://127.0.0.1:8000` (host and port come from `HOST` / `PORT` in `.env`)
 
 ## Development notes
 
-All modules import as `agent_test.rag.*`. To run scripts or tests locally, put a symlink to this repository inside a directory on `PYTHONPATH` rather than rewriting the imports:
+All modules live in the repository root and use flat absolute imports (e.g. `from config import settings`, `import storage`). There is no top-level package prefix, and no `PYTHONPATH` or symlink shim is needed.
+
+Run from the repository root: relative paths such as `data/` and `logs/` resolve against the current working directory.
 
 ```bash
-mkdir -p /tmp/rag_shim/agent_test
-touch /tmp/rag_shim/agent_test/__init__.py
-ln -s "$PWD" /tmp/rag_shim/agent_test/rag
-PYTHONPATH=/tmp/rag_shim .venv/bin/python -c "import agent_test.rag.app"
+.venv/bin/python app.py            # or
+.venv/bin/uvicorn app:app
 ```
 
-Do not add `-I`: isolated mode ignores `PYTHONPATH`.
+To reuse these modules from your own script or test, run it from the repository root too; if the script lives elsewhere, add the root to the path first:
+
+```python
+import sys; sys.path.insert(0, "/path/to/SimpleRAG")
+from config import settings
+```
 
 ## Limitations
 

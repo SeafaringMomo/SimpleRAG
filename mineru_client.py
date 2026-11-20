@@ -17,8 +17,8 @@ import time
 
 import httpx
 
-from agent_test.rag.config import settings
-from agent_test.rag.document_parser import build_mineru_document
+from config import settings
+from document_parser import build_mineru_document
 
 logger = logging.getLogger(__name__)
 

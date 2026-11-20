@@ -4,8 +4,8 @@ from __future__ import annotations
 import hashlib
 import re
 import logging
-from agent_test.rag.config import settings
-from agent_test.rag.model_registry import registry
+from config import settings
+from model_registry import registry
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +87,7 @@ def insert_chunks(doc_id: str, doc_name: str, chunks: list[str], replace: bool =
     dim = dims.pop()
     if settings.embedding_dimension and settings.embedding_dimension != dim:
         raise ValueError(f"Configured dimension {settings.embedding_dimension} differs from model dimension {dim}")
-    from agent_test.rag.storage import milvus_client
+    from storage import milvus_client
     client = milvus_client()
     ensure_collection(client, dim, collection_name)
     rows = [{"id": f"{doc_id}-{i}", "doc_id": doc_id, "doc_name": doc_name,
@@ -106,7 +106,7 @@ def insert_chunks(doc_id: str, doc_name: str, chunks: list[str], replace: bool =
 
 
 def delete_document_vectors(doc_id: str, collection_name: str | None = None) -> None:
-    from agent_test.rag.storage import milvus_client
+    from storage import milvus_client
     client = milvus_client()
     collection_name = collection_name or settings.collection
     if client.has_collection(collection_name):

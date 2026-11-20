@@ -51,16 +51,21 @@ uv pip install -r requirements.txt
 
 ## 开发说明
 
-模块在代码中统一以 `agent_test.rag.*` 导入。本地跑脚本或测试时，用一个 `PYTHONPATH` 目录放置指向本仓库的软链即可，不要改写导入语句：
+模块都在仓库根目录，统一用扁平绝对导入（如 `from config import settings`、`import storage`），没有任何顶层包名前缀，也不需要 `PYTHONPATH` 或软链。
+
+前提是**从仓库根目录运行**：`data/`、`logs/` 等相对路径都相对于当前工作目录。
 
 ```bash
-mkdir -p /tmp/rag_shim/agent_test
-touch /tmp/rag_shim/agent_test/__init__.py
-ln -s "$PWD" /tmp/rag_shim/agent_test/rag
-PYTHONPATH=/tmp/rag_shim .venv/bin/python -c "import agent_test.rag.app"
+.venv/bin/python app.py            # 或
+.venv/bin/uvicorn app:app
 ```
 
-注意不要加 `-I`（隔离模式会忽略 `PYTHONPATH`）。
+在自己写的脚本或测试里复用这些模块时，同样在仓库根目录下运行；若脚本放在别处，先加上仓库根路径：
+
+```python
+import sys; sys.path.insert(0, "/path/to/SimpleRAG")
+from config import settings
+```
 
 ## 边界
 

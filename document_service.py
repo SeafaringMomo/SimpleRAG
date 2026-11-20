@@ -8,10 +8,10 @@ import json
 import logging
 import zipfile
 from datetime import datetime, timezone
-from agent_test.rag.config import settings
-from agent_test.rag.embedding_service import content_hash, delete_document_vectors, ensure_collection, insert_chunks, split_text
-from agent_test.rag.object_store import put_file, remove_file
-from agent_test.rag.usage_store import connection, update_ingest_task
+from config import settings
+from embedding_service import content_hash, delete_document_vectors, ensure_collection, insert_chunks, split_text
+from object_store import put_file, remove_file
+from usage_store import connection, update_ingest_task
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +29,7 @@ def parse_document(path: str, filename: str, raw: bytes | None = None,
     resulting `source.converter` records which path was actually used.
     `progress(task)` is forwarded to the MinerU client for queue reporting.
     """
-    from agent_test.rag import document_parser, mineru_client
+    import document_parser, mineru_client
     ext = os.path.splitext(filename)[1].lower()
 
     if ext in TEXT_EXTENSIONS:
@@ -54,7 +54,7 @@ def parse_document(path: str, filename: str, raw: bytes | None = None,
 
 def convert_document(path: str, filename: str, raw: bytes | None = None) -> str:
     """Backwards-compatible helper returning only the flattened text."""
-    from agent_test.rag import document_parser
+    import document_parser
     document = parse_document(path, filename, raw)
     text = document_parser.document_text(document)
     if not text:
@@ -70,7 +70,7 @@ def conversion_object_keys(doc_id: str, filename: str) -> tuple[str, str]:
 
 def save_conversion_artifacts(doc_id: str, filename: str, document: dict) -> tuple[str, str, int]:
     """Persist unified JSON + Markdown to MinIO. Returns (json_key, md_key, bytes)."""
-    from agent_test.rag import document_parser
+    import document_parser
     json_key, md_key = conversion_object_keys(doc_id, filename)
     payload = document_parser.dump_json(document)
     put_file_bytes(payload, json_key, "application/json")
@@ -80,7 +80,7 @@ def save_conversion_artifacts(doc_id: str, filename: str, document: dict) -> tup
 
 
 def put_file_bytes(payload: bytes, object_name: str, content_type: str) -> str:
-    from agent_test.rag import object_store
+    import object_store
     from io import BytesIO
     store = object_store.ensure_bucket()
     store.put_object(settings.minio_bucket, object_name, BytesIO(payload),
@@ -90,7 +90,7 @@ def put_file_bytes(payload: bytes, object_name: str, content_type: str) -> str:
 
 def load_conversion_json(conversion: dict) -> dict:
     """Read a stored unified document JSON back from MinIO."""
-    from agent_test.rag.object_store import client
+    from object_store import client
     response = client().get_object(settings.minio_bucket, conversion["json_key"])
     try:
         return json.loads(response.read().decode("utf-8"))
@@ -101,7 +101,7 @@ def load_conversion_json(conversion: dict) -> dict:
 
 def build_conversion_zip(conversions: list[dict]) -> bytes:
     """Bundle stored Markdown/JSON (and extracted images) into one ZIP."""
-    from agent_test.rag.object_store import client
+    from object_store import client
     store = client()
     buffer = io.BytesIO()
     used_names: set[str] = set()
@@ -159,7 +159,7 @@ def ingest_document(*, doc_id: str, filename: str, path: str | None, raw: bytes 
     `document` short-circuits parsing so a file already converted by MinerU is
     not sent to the service twice.
     """
-    from agent_test.rag import document_parser
+    import document_parser
     chunk_size = chunk_size if chunk_size is not None else settings.chunk_size
     chunk_overlap = chunk_overlap if chunk_overlap is not None else settings.chunk_overlap
     split_text("validation", chunk_size, chunk_overlap)
@@ -196,7 +196,7 @@ def ingest_document(*, doc_id: str, filename: str, path: str | None, raw: bytes 
          f"提取 {len(text)} 个字符，切分为 {len(chunks)} 段")
 
     step("embedding", "processing", f"正在使用 {target_embedding} 生成向量")
-    from agent_test.rag.model_registry import registry
+    from model_registry import registry
     vectors = registry.embed(chunks, embedding_model)
     dims = {len(v) for v in vectors}
     if len(dims) != 1:
@@ -206,7 +206,7 @@ def ingest_document(*, doc_id: str, filename: str, path: str | None, raw: bytes 
         raise ValueError(f"Configured dimension {settings.embedding_dimension} differs from embedding output {dim}")
     step("embedding", "completed", f"已生成 {len(vectors)} 个向量，维度 {dim}")
 
-    from agent_test.rag.storage import milvus_client
+    from storage import milvus_client
     client = milvus_client()
     step("collection", "processing", f"正在检查 collection：{target_collection}")
     index_created = ensure_collection(client, dim, target_collection)
@@ -285,7 +285,7 @@ def ingest(path: str, filename: str, raw: bytes, content_type: str,
             db.execute("UPDATE documents SET status='error',error=? WHERE id=?", (str(exc)[:2000], doc_id))
         logger.exception("Document indexing failed doc_id=%s name=%s", doc_id, filename)
         if task_id:
-            from agent_test.rag.usage_store import get_ingest_task
+            from usage_store import get_ingest_task
             task = get_ingest_task(task_id)
             failed_step = task["current_step"] if task else "persist"
             update_ingest_task(task_id, failed_step, "failed", str(exc)[:300],
@@ -299,7 +299,7 @@ def reindex_document(doc_id: str, chunk_size: int, chunk_overlap: int) -> dict:
     if not row:
         raise KeyError(doc_id)
     # MinIO原件下载到临时文件后重新解析，保证原始文件始终作为事实来源。
-    from agent_test.rag.object_store import client
+    from object_store import client
     os.makedirs(settings.upload_dir, exist_ok=True)
     temp_path = os.path.join(settings.upload_dir, f"reindex-{doc_id}-{os.path.basename(row['name'])}")
     try:

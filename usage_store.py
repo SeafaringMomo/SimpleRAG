@@ -5,7 +5,7 @@ import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from agent_test.rag.config import settings
+from config import settings
 
 
 @contextmanager

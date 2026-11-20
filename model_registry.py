@@ -5,8 +5,8 @@ import time
 import logging
 import httpx
 from openai import OpenAI
-from agent_test.rag.config import settings
-from agent_test.rag.usage_store import record_usage
+from config import settings
+from usage_store import record_usage
 
 logger = logging.getLogger(__name__)
 

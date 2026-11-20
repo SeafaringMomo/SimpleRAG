@@ -11,22 +11,22 @@ import mimetypes
 import os
 import uuid
 
-from agent_test.rag.config import settings
-from agent_test.rag.document_parser import document_text
-from agent_test.rag.document_service import (
+from config import settings
+from document_parser import document_text
+from document_service import (
     parse_document,
     put_file_bytes,
     save_conversion_artifacts,
     load_conversion_json,
 )
-from agent_test.rag.usage_store import (
+from usage_store import (
     claim_conversion,
     connection,
     create_conversion,
     get_conversion,
     update_conversion,
 )
-from agent_test.rag.object_store import client as minio_client, ensure_bucket
+from object_store import client as minio_client, ensure_bucket
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +109,7 @@ def retry_conversion(conversion_id: str, *, already_claimed: bool = False) -> di
                                                     message="重新解析中"):
         raise ValueError("Conversion is already running")
     key = conversion.get("object_key") or original_object_key(conversion_id, conversion["filename"])
-    from agent_test.rag.object_store import client as minio_client
+    from object_store import client as minio_client
     os.makedirs(settings.upload_dir, exist_ok=True)
     suffix = os.path.splitext(conversion["filename"])[1]
     temp_path = os.path.join(settings.upload_dir, f"retry-{conversion_id}{suffix}")
@@ -154,8 +154,8 @@ def index_conversion(conversion_id: str, chunk_size: int, chunk_overlap: int,
     The original file is not parsed again: the stored unified JSON is reused and
     the document row points at the stored original so reindex still works.
     """
-    from agent_test.rag.document_service import ingest_document
-    from agent_test.rag.usage_store import update_ingest_task
+    from document_service import ingest_document
+    from usage_store import update_ingest_task
 
     conversion = get_conversion(conversion_id)
     if not conversion:
@@ -172,7 +172,7 @@ def index_conversion(conversion_id: str, chunk_size: int, chunk_overlap: int,
     # Re-indexing the same conversion replaces the previous document row + vectors.
     # The original object is shared with the conversion, so it must not be removed.
     if conversion.get("document_id"):
-        from agent_test.rag.embedding_service import delete_document_vectors
+        from embedding_service import delete_document_vectors
         old_id = conversion["document_id"]
         with connection() as db:
             old = db.execute("SELECT object_key,collection_name FROM documents WHERE id=?",
@@ -184,7 +184,7 @@ def index_conversion(conversion_id: str, chunk_size: int, chunk_overlap: int,
                 logger.warning("Old conversion vectors not removed doc_id=%s error=%s", old_id, exc)
             old_key = old["object_key"] or ""
             if old_key and old_key != object_key:
-                from agent_test.rag.object_store import remove_file
+                from object_store import remove_file
                 try:
                     remove_file(old_key)
                 except Exception as exc:
@@ -216,7 +216,7 @@ def index_conversion(conversion_id: str, chunk_size: int, chunk_overlap: int,
         with connection() as db:
             db.execute("UPDATE documents SET status='error',error=? WHERE id=?",
                        (str(exc)[:2000], doc_id))
-        from agent_test.rag.usage_store import get_ingest_task
+        from usage_store import get_ingest_task
         task = get_ingest_task(task_id)
         failed_step = task["current_step"] if task else "persist"
         update_ingest_task(task_id, failed_step, "failed", str(exc)[:300],
@@ -244,5 +244,5 @@ def delete_conversion(conversion_id: str) -> None:
             store.remove_object(settings.minio_bucket, key)
         except Exception as exc:
             logger.warning("Conversion artifact removal failed key=%s error=%s", key, exc)
-    from agent_test.rag.usage_store import delete_conversion as _delete
+    from usage_store import delete_conversion as _delete
     _delete(conversion_id)

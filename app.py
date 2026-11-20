@@ -16,18 +16,18 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 
-from agent_test.rag.config import settings
-from agent_test.rag.model_registry import registry
-from agent_test.rag.usage_store import (claim_conversion, create_conversion, create_ingest_task,
+from config import settings
+from model_registry import registry
+from usage_store import (claim_conversion, create_conversion, create_ingest_task,
                          get_conversion, get_ingest_task, get_setting, init_db,
                          list_conversions, list_documents, recent_ingest_tasks, set_settings,
                          update_ingest_task, usage_summary)
-from agent_test.rag.document_service import ingest
-from agent_test.rag.chat_service import answer
-from agent_test.rag.logging_config import configure_logging
-from agent_test.rag.document_service import (build_conversion_zip, delete_document,
+from document_service import ingest
+from chat_service import answer
+from logging_config import configure_logging
+from document_service import (build_conversion_zip, delete_document,
                                              reindex_document)
-from agent_test.rag.conversion_service import (conversion_preview, delete_conversion,
+from conversion_service import (conversion_preview, delete_conversion,
                                                index_conversion, retry_conversion,
                                                run_conversion)
 
@@ -73,7 +73,7 @@ def recover_stale_conversions() -> None:
     process died will never finish, and a record stuck at `processing` blocks
     both retry and the stale-job guard in `index_conversion`.
     """
-    from agent_test.rag.usage_store import list_conversions, update_conversion as _update
+    from usage_store import list_conversions, update_conversion as _update
     stale = [c for c in list_conversions(limit=500) if c["status"] in {"processing", "indexing"}]
     for conversion in stale:
         if conversion["status"] == "indexing" and conversion.get("json_key"):
@@ -160,7 +160,7 @@ async def home():
 @app.get("/api/config")
 async def api_config():
     models = [{"name": m.name, "category": m.category, "api_style": m.api_style} for m in settings.models]
-    from agent_test.rag import mineru_client
+    import mineru_client
     return {"chat_model": get_setting("chat_model", settings.chat_model),
             "embedding_model": get_setting("embedding_model", settings.embedding_model),
             "collection_name": settings.collection, "models": models,
@@ -182,21 +182,21 @@ async def save_model_selection(selection: ModelSelection):
 @app.get("/api/storage")
 async def storage_settings():
     """Current MinIO/Milvus endpoints (runtime overrides + .env defaults)."""
-    from agent_test.rag import storage
+    import storage
     return {**storage.current(), "version": APP_VERSION}
 
 
 @app.put("/api/storage")
 async def save_storage_settings(req: StorageSettings):
     """Persist new endpoints to app_settings; .env itself is never modified."""
-    from agent_test.rag import storage
+    import storage
     return storage.save(req.milvus_host, req.milvus_port, req.minio_host, req.minio_port)
 
 
 @app.post("/api/storage/probe")
 async def probe_storage():
     """Connect to both services and create the bucket/database when missing."""
-    from agent_test.rag import storage
+    import storage
     try:
         return await asyncio.wait_for(asyncio.to_thread(storage.probe), timeout=25)
     except asyncio.TimeoutError:
@@ -206,8 +206,8 @@ async def probe_storage():
 @app.post("/api/storage/reset")
 async def reset_storage_settings():
     """Drop runtime overrides so the .env endpoints are used again."""
-    from agent_test.rag import storage
-    from agent_test.rag.usage_store import delete_settings
+    import storage
+    from usage_store import delete_settings
     delete_settings([storage.MILVUS_HOST_KEY, storage.MILVUS_PORT_KEY,
                      storage.MINIO_HOST_KEY, storage.MINIO_PORT_KEY])
     return storage.current()
@@ -230,7 +230,7 @@ async def health():
 async def service_health():
     services = []
     try:
-        from agent_test.rag import storage
+        import storage
         result = await asyncio.wait_for(asyncio.to_thread(storage.probe), timeout=25)
         services.extend([
             {"name": "Milvus", "status": "connected" if result["milvus"]["status"] == "connected" else "error",
@@ -242,7 +242,7 @@ async def service_health():
         services.extend([{"name": "Milvus", "status": "error", "error": str(exc)[:300]},
                          {"name": "MinIO", "status": "error", "error": str(exc)[:300]}])
     try:
-        from agent_test.rag import mineru_client
+        import mineru_client
         services.append(mineru_client.health())
     except Exception as exc:
         services.append({"name": "MinerU", "status": "error", "error": str(exc)[:300]})
@@ -402,7 +402,7 @@ CONVERSION_ALLOWED = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", 
 
 @app.get("/api/conversions")
 async def conversions(batch_id: str | None = None, limit: int = 50):
-    from agent_test.rag import mineru_client
+    import mineru_client
     return {"mineru_configured": bool(settings.mineru_url),
             "mineru_async": settings.mineru_async,
             "mineru_extensions": sorted(mineru_client.mineru_supported_extensions()),

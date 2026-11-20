@@ -3,8 +3,8 @@
 The endpoint and bucket come from `storage` so the settings page can repoint
 them at runtime; the bucket is created when missing (`ensure_bucket`).
 """
-from agent_test.rag.config import settings
-from agent_test.rag.storage import ensure_bucket as _ensure_bucket, minio_client
+from config import settings
+from storage import ensure_bucket as _ensure_bucket, minio_client
 
 
 def client():
