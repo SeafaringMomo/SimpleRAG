@@ -84,6 +84,55 @@ scripts/               operational notebooks
 tests/
 ```
 
+## MCP layer (P2 complete)
+
+`rag_mcp` is a package separate from the application. It exposes Milvus and MinIO as MCP tools; the app talks to them over HTTP through the gateway instead of calling the storage SDKs directly.
+
+```
+rag_mcp/
+  sdk/      shared SDK: auth middleware, audit, schema validation, metrics
+  vector/   Milvus service: 8 tools, search returns a chunk list
+  object/   MinIO service: 10 tools, inline small objects / presign large ones
+  gateway/  API gateway / MCP router (P3)
+```
+
+**Vector tools**: `health`, `collections_list`, `collection_describe`, `chunks_search` (read); `collection_ensure`, `chunks_upsert`, `chunks_delete`, `chunks_backfill_meta` (write).
+
+Search result (`chunks_search` `structuredContent`):
+
+```json
+{
+  "chunks": [{
+    "chunk_id": "doc1-0", "document_id": "doc1", "content": "...",
+    "title": "White paper", "url": "minio://bucket/documents/doc1/a.pdf",
+    "page": 12, "chunk_index": 0, "score": 0.87,
+    "metadata": {"doc_name": "a.pdf", "section": "3.2",
+                 "embedding_model": "bge-m3", "collection": "tmp_documents"}
+  }],
+  "total": 1,
+  "query": {"collection": "tmp_documents", "top_k": 5, "filter": null}
+}
+```
+
+`page` and `title` degrade to `null` / empty string when the parser could not provide them; they never fail the call.
+
+**Object tools**: `health`, `object_stat`, `object_get`, `object_list`, `presign_get` (read); `bucket_ensure`, `object_put`, `object_remove`, `object_remove_prefix`, `presign_put` (write).
+
+### Data channels
+
+- **Vectors**: `f32_base64`, little-endian float32. A 1024-dimension vector is ~5.5 KB, so batches stay inside the request body limit.
+- **Objects**: up to `MCP_MAX_INLINE_KB` goes inline as base64; originals and ZIPs use presigned URLs, so their bytes never traverse JSON-RPC.
+- **Auth**: every tool declares a scope (`rag:read` / `rag:write`); `ScopeGuardMiddleware` rejects a call before its handler runs.
+- **Observability**: every `tools/call` is written to `MCP_AUDIT_DATABASE` (never the text itself) and counted in `mcp_tool_calls_total`.
+
+### Running and testing
+
+```bash
+uv run python -m pytest tests -q     # in-process contract tests, no Milvus/MinIO needed
+```
+
+With `MCP_AUTH_MODE=dev` the services accept `MCP_DEV_TOKEN`, so MCP Inspector can connect without an OAuth round trip.
+
 ## Development notes
 
 Imports use package-absolute paths (`from simplerag.config import settings`, `from rag_mcp.sdk import auth`) — no relative imports, no `sys.path` tricks, no symlink shims.

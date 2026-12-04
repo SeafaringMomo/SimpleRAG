@@ -84,6 +84,55 @@ scripts/               运维 notebook
 tests/
 ```
 
+## MCP 层（P2 已完成）
+
+`rag_mcp` 是独立于应用包的一层，把 Milvus 与 MinIO 的能力封装成 MCP 工具。应用通过 gateway 走 HTTP 调用，存储的读写不再直连 SDK。
+
+```
+rag_mcp/
+  sdk/      共享 SDK：鉴权中间件、审计、Schema 校验、metrics
+  vector/   Milvus 服务：8 个工具，检索出参为 chunk 列表
+  object/   MinIO 服务：10 个工具，小对象内联、大对象预签名
+  gateway/  API Gateway / MCP Router（P3）
+```
+
+**向量服务工具**：`health`、`collections_list`、`collection_describe`、`chunks_search`（读）；`collection_ensure`、`chunks_upsert`、`chunks_delete`、`chunks_backfill_meta`（写）。
+
+检索出参（`chunks_search` 的 `structuredContent`）：
+
+```json
+{
+  "chunks": [{
+    "chunk_id": "doc1-0", "document_id": "doc1", "content": "……",
+    "title": "White paper", "url": "minio://bucket/documents/doc1/a.pdf",
+    "page": 12, "chunk_index": 0, "score": 0.87,
+    "metadata": {"doc_name": "a.pdf", "section": "3.2",
+                 "embedding_model": "bge-m3", "collection": "tmp_documents"}
+  }],
+  "total": 1,
+  "query": {"collection": "tmp_documents", "top_k": 5, "filter": null}
+}
+```
+
+`page`、`title` 在文档解析不到时降级为 `null` / 空串，不报错。
+
+**对象服务工具**：`health`、`object_stat`、`object_get`、`object_list`、`presign_get`（读）；`bucket_ensure`、`object_put`、`object_remove`、`object_remove_prefix`、`presign_put`（写）。
+
+### 数据通道
+
+- **向量**：`f32_base64`，小端 float32。1024 维约 5.5KB/块，避免 JSON 十进制膨胀撞上请求体上限。
+- **对象**：≤ `MCP_MAX_INLINE_KB` 走 base64 内联；原件与 ZIP 走预签名 URL，字节不经过 JSON-RPC。
+- **鉴权**：每个工具声明 scope（`rag:read` / `rag:write`），`ScopeGuardMiddleware` 在 handler 之前拒绝越权调用。
+- **可观测**：每次 `tools/call` 落到 `MCP_AUDIT_DATABASE`（不记录正文），并计入 `mcp_tool_calls_total` 等指标。
+
+### 本地运行与测试
+
+```bash
+uv run python -m pytest tests -q     # 全部为进程内契约测试，不需要 Milvus / MinIO
+```
+
+`MCP_AUTH_MODE=dev` 时服务接受 `MCP_DEV_TOKEN`，可直接用 MCP Inspector 连接，无需 OAuth 往返。
+
 ## 开发说明
 
 导入统一用包内绝对路径（如 `from simplerag.config import settings`、`from rag_mcp.sdk import auth`），不用相对导入，也不依赖 `sys.path` 或软链。

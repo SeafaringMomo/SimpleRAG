@@ -1,0 +1,231 @@
+"""MCP service: the vector store (Milvus).
+
+Tool surface is deliberately narrow — nine tools covering the complete lifecycle
+of a chunk collection. Every write goes through the same validation and audit
+path; every read returns the same `RetrievedChunk` contract.
+"""
+from __future__ import annotations
+
+import logging
+
+from mcp.server.auth.settings import AuthSettings
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+
+from rag_mcp.sdk import validation
+from rag_mcp.sdk.audit import AuditLog
+from rag_mcp.sdk.auth import (SCOPE_READ, SCOPE_WRITE, ScopeGuardMiddleware,
+                              StaticTokenVerifier)
+from rag_mcp.sdk.middleware import AuditMiddleware
+from rag_mcp.sdk.settings import McpSettings, load_settings
+from rag_mcp.vector import contracts
+from rag_mcp.vector.service import VectorStore, VectorStoreError
+
+logger = logging.getLogger(__name__)
+
+SERVER_NAME = "vector"
+
+TOOL_SCOPES = {
+    "health": SCOPE_READ,
+    "collections_list": SCOPE_READ,
+    "collection_describe": SCOPE_READ,
+    "chunks_search": SCOPE_READ,
+    "collection_ensure": SCOPE_WRITE,
+    "chunks_upsert": SCOPE_WRITE,
+    "chunks_delete": SCOPE_WRITE,
+    "chunks_backfill_meta": SCOPE_WRITE,
+}
+
+
+def _fail(exc: Exception) -> ToolError:
+    """Turn a service-level failure into an anticipated, auditable tool error."""
+    if isinstance(exc, (VectorStoreError, validation.ValidationFailure, ValueError)):
+        return ToolError(str(exc))
+    return ToolError(f"{type(exc).__name__}: {exc}")
+
+
+def build_server(settings: McpSettings | None = None,
+                 audit: AuditLog | None = None) -> MCPServer:
+    """Construct the vector MCP service.
+
+    Auth: when `MCP_AUTH_MODE=oauth` the gateway supplies the verifier and the
+    service trusts the scopes on the verified token. In `dev` mode a static
+    token is accepted so the service can be exercised without an OAuth round trip.
+    """
+    settings = settings or load_settings()
+    audit = audit or AuditLog(settings.audit_database)
+    store = VectorStore(settings)
+    oauth_mode = settings.auth_mode.lower() == "oauth"
+
+    server = MCPServer(
+        name="simplerag-vector",
+        title="SimpleRAG vector store",
+        description="Milvus collections holding document chunks and their embeddings.",
+        instructions=(
+            "Search with chunks_search: it returns a list of chunks, each carrying "
+            "chunk_id, document_id, text, title, url and page. Indexing is two steps: "
+            "collection_ensure, then chunks_upsert with pre-computed vectors."),
+        version=settings.service_version,
+        # In oauth mode the gateway verifies the bearer token and puts the caller
+        # into the ASGI scope before the request reaches this sub-app, so the
+        # service does not verify a second time. Dev mode stands alone with a
+        # static token so the service can be exercised without an OAuth round trip.
+        auth=None if oauth_mode else AuthSettings(
+            issuer_url=settings.base_url,
+            resource_server_url=f"{settings.base_url}/mcp/{SERVER_NAME}",
+            validate_token_resource=False),
+        token_verifier=None if oauth_mode else StaticTokenVerifier(
+            settings.dev_token, settings.dev_scope_list),
+        middleware=[
+            AuditMiddleware(SERVER_NAME, audit),
+            ScopeGuardMiddleware(TOOL_SCOPES, SERVER_NAME, allow_anonymous=not oauth_mode),
+        ],
+    )
+
+    # ------------------------------------------------------------- read
+    @server.tool()
+    def health() -> contracts.VectorHealth:
+        """Connectivity and the collection list of the configured Milvus."""
+        return validation.validate_output(contracts.VectorHealth, store.health(),
+                                          server=SERVER_NAME, tool="health")
+
+    @server.tool()
+    def collections_list() -> contracts.CollectionList:
+        """List collections in the configured Milvus database."""
+        try:
+            client = store.client(timeout=10)
+            return validation.validate_output(
+                contracts.CollectionList, store.list_collections(client),
+                server=SERVER_NAME, tool="collections_list")
+        except Exception as exc:
+            raise _fail(exc) from exc
+
+    @server.tool()
+    def collection_describe(collection: str) -> contracts.CollectionInfo:
+        """Describe one collection: vector dimension, row count and field names."""
+        try:
+            name = validation.collection_name(collection)
+            client = store.client(timeout=10)
+            payload = store.describe(client, name)
+            return validation.validate_output(
+                contracts.CollectionInfo, payload,
+                server=SERVER_NAME, tool="collection_describe")
+        except Exception as exc:
+            raise _fail(exc) from exc
+
+    @server.tool()
+    def chunks_search(collection: str, query_vector: str, top_k: int = 5,
+                      encoding: str = "f32_base64",
+                      filter: str | None = None) -> contracts.SearchResult:
+        """Retrieve the top-k chunks most similar to `query_vector`.
+
+        `query_vector` is a little-endian float32 array, base64 encoded. Returns a
+        chunk list with chunk_id, document_id, content, title, url, page and score.
+        """
+        try:
+            name = validation.collection_name(collection)
+            distance = validation.bounded_top_k(top_k)
+            vector = validation.decode_query_vector(query_vector, encoding)
+            client = store.client(timeout=15)
+            chunks = store.search(client, collection=name, query_vectors=[vector],
+                                  top_k=distance, filter=filter)
+            payload = {
+                "chunks": chunks,
+                "total": len(chunks),
+                "query": {"collection": name, "top_k": distance, "filter": filter},
+            }
+            return validation.validate_output(
+                contracts.SearchResult, payload,
+                server=SERVER_NAME, tool="chunks_search")
+        except Exception as exc:
+            raise _fail(exc) from exc
+
+    # ------------------------------------------------------------ write
+    @server.tool()
+    def collection_ensure(collection: str, dimension: int) -> contracts.EnsureCollectionResult:
+        """Create the collection, its index and load it if missing; verify the dimension."""
+        try:
+            name = validation.collection_name(collection)
+            if dimension < 1 or dimension > 65536:
+                raise validation.ValidationFailure("dimension must be between 1 and 65536")
+            client = store.client(timeout=20)
+            payload = store.ensure_collection(client, name, dimension)
+            return validation.validate_output(
+                contracts.EnsureCollectionResult, payload,
+                server=SERVER_NAME, tool="collection_ensure")
+        except Exception as exc:
+            raise _fail(exc) from exc
+
+    @server.tool()
+    def chunks_upsert(collection: str, document_id: str, chunks: list[str],
+                      vectors: list[str], title: str = "", url: str = "",
+                      page: int | None = None, doc_name: str = "",
+                      embedding_model: str = "", section: str | None = None,
+                      encoding: str = "f32_base64",
+                      replace: bool = False) -> contracts.UpsertResult:
+        """Write chunk text plus pre-computed vectors for one document.
+
+        `vectors` are base64 little-endian float32 blobs, one per chunk. With
+        `replace=True` stale trailing chunks of the document are removed.
+        """
+        try:
+            name = validation.collection_name(collection)
+            doc = validation.document_id(document_id)
+            if not chunks:
+                raise validation.ValidationFailure("chunks must not be empty")
+            if encoding != "f32_base64":
+                raise validation.ValidationFailure("vectors must be encoded as f32_base64")
+            decoded = validation.decode_vectors(vectors)
+            client = store.client(timeout=30)
+            payload = store.upsert_chunks(
+                client, collection=name, document_id=doc, chunks=chunks,
+                vectors=decoded, title=title, url=url, page=page,
+                doc_name=doc_name, embedding_model=embedding_model,
+                section=section, replace=replace)
+            return validation.validate_output(
+                contracts.UpsertResult, payload,
+                server=SERVER_NAME, tool="chunks_upsert")
+        except Exception as exc:
+            raise _fail(exc) from exc
+
+    @server.tool()
+    def chunks_delete(collection: str, document_id: str) -> contracts.DeleteResult:
+        """Delete every chunk of one document (the document row is untouched)."""
+        try:
+            name = validation.collection_name(collection)
+            doc = validation.document_id(document_id)
+            client = store.client(timeout=20)
+            payload = store.delete_chunks(client, collection=name, document_id=doc)
+            return validation.validate_output(
+                contracts.DeleteResult, payload,
+                server=SERVER_NAME, tool="chunks_delete")
+        except Exception as exc:
+            raise _fail(exc) from exc
+
+    @server.tool()
+    def chunks_backfill_meta(collection: str, document_id: str,
+                             items: list[dict]) -> contracts.BackfillResult:
+        """Fill title/url/page on existing chunks without re-embedding.
+
+        `items` is a list of `{chunk_id, title?, url?, page?, section?}`.
+        """
+        try:
+            name = validation.collection_name(collection)
+            doc = validation.document_id(document_id)
+            if not items:
+                raise validation.ValidationFailure("items must not be empty")
+            for item in items:
+                if not isinstance(item, dict) or not item.get("chunk_id"):
+                    raise validation.ValidationFailure("each item needs a chunk_id")
+            client = store.client(timeout=30)
+            payload = store.backfill_metadata(client, collection=name,
+                                              document_id=doc, items=items)
+            return validation.validate_output(
+                contracts.BackfillResult, payload,
+                server=SERVER_NAME, tool="chunks_backfill_meta")
+        except Exception as exc:
+            raise _fail(exc) from exc
+
+    logger.info("vector MCP service ready auth_mode=%s uri=%s",
+                settings.auth_mode, store.endpoints.milvus_uri())
+    return server
