@@ -1,16 +1,16 @@
 """RAG retrieval and answer generation."""
 from __future__ import annotations
 
-from config import settings
-from model_registry import registry
-from usage_store import connection
-from embedding_service import ensure_collection
+from simplerag.config import settings
+from simplerag.core.model_registry import registry
+from simplerag.core.usage_store import connection
+from simplerag.services.embedding import ensure_collection
 
 
 def retrieve(query: str, top_k: int = 5, embedding_model: str | None = None,
              collection_name: str | None = None) -> list[dict]:
     vectors = registry.embed([query], embedding_model)
-    from storage import milvus_client
+    from simplerag.core.settings_store import milvus_client
     client = milvus_client()
     collection_name = collection_name or settings.collection
     selected_embedding_model = embedding_model or settings.embedding_model

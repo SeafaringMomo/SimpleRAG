@@ -3,8 +3,8 @@
 The endpoint and bucket come from `storage` so the settings page can repoint
 them at runtime; the bucket is created when missing (`ensure_bucket`).
 """
-from config import settings
-from storage import ensure_bucket as _ensure_bucket, minio_client
+from simplerag.config import settings
+from simplerag.core.settings_store import ensure_bucket as _ensure_bucket, minio_client
 
 
 def client():

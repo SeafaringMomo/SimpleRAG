@@ -11,8 +11,8 @@ import logging
 import re
 from urllib.parse import urlparse
 
-from config import settings
-from usage_store import get_setting, set_settings
+from simplerag.config import settings
+from simplerag.core.usage_store import get_setting, set_settings
 
 logger = logging.getLogger(__name__)
 

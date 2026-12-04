@@ -3,13 +3,30 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from dotenv import load_dotenv
 
-load_dotenv()
+from simplerag.paths import DATA_DIR, ENV_FILE, LOGS_DIR, PROJECT_ROOT
+
+# Explicit .env location: the project root, not the directory the process was
+# started from, so the app behaves the same however it is launched or relocated.
+load_dotenv(ENV_FILE)
 
 
 def _bool(name: str, default: bool = False) -> bool:
     return os.getenv(name, str(default)).lower() in {"1", "true", "yes", "on"}
+
+
+def _path(name: str, default: str) -> str:
+    """Resolve a configured filesystem path against the project root.
+
+    Relative values in `.env` (`data/usage.sqlite3`) mean "under the project",
+    never "under whatever directory the process happened to start in", so a
+    relocated checkout keeps using its own data instead of a stray ./data.
+    """
+    raw = os.getenv(name, default)
+    path = Path(raw).expanduser()
+    return str(path if path.is_absolute() else (PROJECT_ROOT / path).resolve())
 
 
 @dataclass(frozen=True)
@@ -44,11 +61,11 @@ class Settings:
     # Web console ports of the two storage services (Milvus: 9091, MinIO: 9001).
     milvus_console_port: int = int(os.getenv("MILVUS_CONSOLE_PORT", "9091"))
     minio_console_port: int = int(os.getenv("MINIO_CONSOLE_PORT", "9001"))
-    database_path: str = os.getenv("USAGE_DATABASE", "data/usage.sqlite3")
-    log_path: str = os.getenv("LOG_FILE", "logs/app.log")
+    database_path: str = _path("USAGE_DATABASE", str(DATA_DIR / "usage.sqlite3"))
+    log_path: str = _path("LOG_FILE", str(LOGS_DIR / "app.log"))
     log_max_bytes: int = int(os.getenv("LOG_MAX_BYTES", str(5 * 1024 * 1024)))
     log_backup_count: int = int(os.getenv("LOG_BACKUP_COUNT", "5"))
-    upload_dir: str = os.getenv("UPLOAD_TEMP_DIR", "data/uploads")
+    upload_dir: str = _path("UPLOAD_TEMP_DIR", str(DATA_DIR / "uploads"))
     max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "100"))
     chunk_size: int = int(os.getenv("CHUNK_SIZE", "900"))
     chunk_overlap: int = int(os.getenv("CHUNK_OVERLAP", "120"))

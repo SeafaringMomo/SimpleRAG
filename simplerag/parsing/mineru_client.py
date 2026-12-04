@@ -17,8 +17,8 @@ import time
 
 import httpx
 
-from config import settings
-from document_parser import build_mineru_document
+from simplerag.config import settings
+from simplerag.parsing.document_parser import build_mineru_document
 
 logger = logging.getLogger(__name__)
 

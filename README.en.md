@@ -42,30 +42,58 @@ cp .env.example .env      # then fill in AI_API_KEY and the service endpoints
 Requires Python 3.12 and [uv](https://docs.astral.sh/uv/):
 
 ```bash
-uv venv
-uv pip install -r requirements.txt
-.venv/bin/python app.py
+uv sync                      # creates .venv and installs from pyproject.toml
+uv run python app.py         # or: uv run simplerag
 ```
 
 Open `http://127.0.0.1:8000` (host and port come from `HOST` / `PORT` in `.env`); the API docs are at `/docs`.
 
-## Development notes
+Nothing depends on the current working directory: `web/`, `data/`, `logs/` and `.env` are resolved from the package location by `simplerag/paths.py`, so the app behaves the same when launched from anywhere or after the project directory is moved.
 
-All modules live in the repository root and use flat absolute imports (e.g. `from config import settings`, `import storage`). There is no top-level package prefix, and no `PYTHONPATH` or symlink shim is needed.
+### A relocatable virtual environment
 
-Run from the repository root: relative paths such as `data/` and `logs/` resolve against the current working directory.
+A plain uv `.venv` embeds absolute paths and breaks when the project is copied. To ship the environment with the code, rebuild it in relocatable mode:
 
 ```bash
-.venv/bin/python app.py            # or
-.venv/bin/uvicorn app:app
+uv venv --relocatable --python 3.12
+uv sync
 ```
 
-To reuse these modules from your own script or test, run it from the repository root too; if the script lives elsewhere, add the root to the path first:
+The directory can then be tarred or rsynced elsewhere and still work. `bin/python` still points at the system interpreter, so the target host needs Python 3.12; rebuilding is safer across machines or architectures.
 
-```python
-import sys; sys.path.insert(0, "/path/to/SimpleRAG")
-from config import settings
+## Layout
+
 ```
+app.py                 thin launcher, re-exports app; keeps `uvicorn app:app` working
+simplerag/             the application package
+  config.py            environment settings
+  paths.py             project root / web / data / logs anchors
+  logging_config.py    logging
+  core/                usage_store (SQLite ledger), model_registry, settings_store, object_store
+  parsing/             document_parser (unified document schema), mineru_client
+  services/            embedding (chunking/vectors), documents, conversions, chat
+  clients/             outbound adapters (later switched to the MCP gateway)
+  api/                 app.py + routes/ split by domain
+rag_mcp/               MCP layer (separate package)
+  sdk/                 auth / audit / validation / metrics
+  vector/              Milvus MCP service
+  object/              MinIO MCP service
+  gateway/             API gateway / MCP router (OAuth 2.1)
+web/                   frontend static files
+scripts/               operational notebooks
+tests/
+```
+
+## Development notes
+
+Imports use package-absolute paths (`from simplerag.config import settings`, `from rag_mcp.sdk import auth`) — no relative imports, no `sys.path` tricks, no symlink shims.
+
+```bash
+uv run python app.py            # or
+uv run uvicorn app:app
+```
+
+Scripts and tests can import the packages the same way when run through `uv run`, which puts the installed packages on `sys.path`.
 
 ## Limitations
 

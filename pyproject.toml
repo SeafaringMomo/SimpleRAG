@@ -1,0 +1,48 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "simplerag"
+version = "0.2.0"
+description = "Single-user RAG workbench: conversion, indexing, retrieval and an MCP storage layer."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { file = "LICENSE" }
+dependencies = [
+    "fastapi>=0.115,<1",
+    "uvicorn[standard]>=0.30,<1",
+    "openai>=1.50,<3",
+    "httpx>=0.27,<1",
+    "python-dotenv>=1,<2",
+    "python-multipart>=0.0.9,<1",
+    "markitdown>=0.1.0",
+    "openpyxl>=3.1",
+    "xlrd>=2.0",
+    "pymupdf>=1.24",
+    "pymilvus>=2.5,<3",
+    "minio>=7.2,<8",
+]
+
+[project.optional-dependencies]
+mcp = [
+    "mcp>=2.3,<3",
+    "prometheus-client>=0.20,<1",
+]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+]
+
+# Two top-level packages by design:
+#   simplerag  - the application (web API, services, parsing, clients)
+#   rag_mcp    - the MCP layer (shared SDK, vector/object services, gateway)
+[tool.hatch.build.targets.wheel]
+packages = ["simplerag", "rag_mcp"]
+
+[project.scripts]
+simplerag = "simplerag.api.app:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"

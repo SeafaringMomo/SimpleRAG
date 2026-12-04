@@ -5,7 +5,7 @@ import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from config import settings
+from simplerag.config import settings
 
 
 @contextmanager

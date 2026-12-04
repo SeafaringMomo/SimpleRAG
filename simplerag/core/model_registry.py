@@ -5,8 +5,8 @@ import time
 import logging
 import httpx
 from openai import OpenAI
-from config import settings
-from usage_store import record_usage
+from simplerag.config import settings
+from simplerag.core.usage_store import record_usage
 
 logger = logging.getLogger(__name__)
 

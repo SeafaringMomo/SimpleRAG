@@ -42,30 +42,58 @@ cp .env.example .env      # 然后填写 AI_API_KEY 与各服务地址
 需要 Python 3.12 与 [uv](https://docs.astral.sh/uv/)：
 
 ```bash
-uv venv
-uv pip install -r requirements.txt
-.venv/bin/python app.py
+uv sync                      # 按 pyproject.toml 建 .venv 并装依赖
+uv run python app.py         # 或 uv run simplerag
 ```
 
 打开 `http://127.0.0.1:8000`（地址与端口由 `.env` 的 `HOST` / `PORT` 决定），API 文档在 `/docs`。
 
-## 开发说明
+工作目录无关：`web/`、`data/`、`logs/` 与 `.env` 都由 `simplerag/paths.py` 按包位置定位，从任意目录启动、或把整个项目目录搬走后都指向同一处。
 
-模块都在仓库根目录，统一用扁平绝对导入（如 `from config import settings`、`import storage`），没有任何顶层包名前缀，也不需要 `PYTHONPATH` 或软链。
+### 可迁移的虚拟环境
 
-前提是**从仓库根目录运行**：`data/`、`logs/` 等相对路径都相对于当前工作目录。
+uv 默认的 `.venv` 内含绝对路径，整包拷贝后会失效。需要连 venv 一起迁移时，用可重定位模式重建：
 
 ```bash
-.venv/bin/python app.py            # 或
-.venv/bin/uvicorn app:app
+uv venv --relocatable --python 3.12
+uv sync
 ```
 
-在自己写的脚本或测试里复用这些模块时，同样在仓库根目录下运行；若脚本放在别处，先加上仓库根路径：
+之后整个目录可以直接 tar/rsync 到别处继续用。注意 `bin/python` 仍指向系统解释器（需目标机有 Python 3.12）；换机器或换架构时重建更稳妥。
 
-```python
-import sys; sys.path.insert(0, "/path/to/SimpleRAG")
-from config import settings
+## 目录结构
+
 ```
+app.py                 薄启动器，re-export app，保留 `uvicorn app:app`
+simplerag/             应用包
+  config.py            环境配置
+  paths.py             项目根 / web / data / logs 定位
+  logging_config.py    日志
+  core/                usage_store（SQLite 账本）、model_registry、settings_store、object_store
+  parsing/             document_parser（统一文档 schema）、mineru_client
+  services/            embedding（切分/向量）、documents、conversions、chat
+  clients/             出站适配层（后续切到 MCP gateway）
+  api/                 app.py + routes/ 按域拆分
+rag_mcp/               MCP 层（独立包）
+  sdk/                 auth / audit / validation / metrics
+  vector/              Milvus MCP 服务
+  object/              MinIO MCP 服务
+  gateway/             API Gateway / MCP Router（OAuth 2.1）
+web/                   前端静态文件
+scripts/               运维 notebook
+tests/
+```
+
+## 开发说明
+
+导入统一用包内绝对路径（如 `from simplerag.config import settings`、`from rag_mcp.sdk import auth`），不用相对导入，也不依赖 `sys.path` 或软链。
+
+```bash
+uv run python app.py            # 或
+uv run uvicorn app:app
+```
+
+在自己写的脚本或测试里复用这些模块时，从仓库根目录运行即可；`uv run` 会把安装好的包放进 `sys.path`。
 
 ## 边界
 
