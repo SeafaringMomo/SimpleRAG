@@ -115,7 +115,15 @@ uv pip install 'lightrag-hku>=1.5.9,<2'   # 或 uv sync --extra lightrag
 | 变量 | 说明 |
 | --- | --- |
 | `LIGHTRAG_VECTOR_STORAGE` | 留空用 LightRAG 默认（nano-vectordb，文件在 `data/lightrag`）；设为 `MilvusVectorDBStorage` 复用现有 Milvus |
-| `LIGHTRAG_WORKSPACE` | 数据隔离命名空间 |
+| `LIGHTRAG_GRAPH_STORAGE` | 留空用 NetworkX（文件在 `data/lightrag`）；设为 `Neo4JStorage` 把知识图谱写进 Neo4j |
+| `LIGHTRAG_WORKSPACE` | 数据隔离命名空间，同时是 collection / 节点属性的前缀 |
+
+LightRAG 自己读取的键（`config.py` 不读）另有一组，键名与本项目不同：
+`NEO4J_USERNAME`（不是 `NEO4J_USER`）、`MILVUS_DB_NAME`（不是 `MILVUS_DATABASE`）、
+`MAX_ASYNC_LLM`（LLM 并发）、`EMBEDDING_FUNC_MAX_ASYNC`（embedding 并发）。
+完整清单见 `.env.example` 的 LightRAG 段。
+
+使用 Neo4j 时需安装驱动：`uv pip install 'neo4j>=5,<7'`。
 
 注意 LightRAG 入库成本远高于原生路径：每个 chunk 都要调用 LLM 做抽取，适合对图谱检索有收益的文档，不适合批量灌数据。
 

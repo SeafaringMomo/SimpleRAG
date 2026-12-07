@@ -115,7 +115,15 @@ Settings (`.env`):
 | Variable | Meaning |
 | --- | --- |
 | `LIGHTRAG_VECTOR_STORAGE` | Empty uses LightRAG's default (nano-vectordb under `data/lightrag`); set `MilvusVectorDBStorage` to reuse the existing Milvus |
-| `LIGHTRAG_WORKSPACE` | Data isolation namespace |
+| `LIGHTRAG_GRAPH_STORAGE` | Empty uses NetworkX (files under `data/lightrag`); set `Neo4JStorage` to write the knowledge graph into Neo4j |
+| `LIGHTRAG_WORKSPACE` | Data isolation namespace, also the collection / node-property prefix |
+
+LightRAG reads a second set of keys itself (`config.py` does not), and their names
+differ from this project's: `NEO4J_USERNAME` (not `NEO4J_USER`), `MILVUS_DB_NAME`
+(not `MILVUS_DATABASE`), `MAX_ASYNC_LLM` (LLM concurrency), and
+`EMBEDDING_FUNC_MAX_ASYNC` (embedding concurrency); see `.env.example`.
+
+Neo4j needs its driver installed: `uv pip install 'neo4j>=5,<7'`.
 
 Note that LightRAG indexing costs far more than the native path: every chunk makes one or more LLM extraction calls, so it suits documents that benefit from graph retrieval rather than bulk loading.
 

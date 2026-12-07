@@ -115,12 +115,33 @@ def test_storage_choice_is_forwarded_to_lightrag(fake_lightrag, tmp_path) -> Non
     created, _, _ = fake_lightrag
     engine = lightrag_engine.LightRAGEngine(
         working_dir=tmp_path, vector_storage="MilvusVectorDBStorage",
-        vector_storage_kwargs={"cosine_better_than_threshold": 0.3})
+        vector_storage_kwargs={"cosine_better_than_threshold": 0.3},
+        graph_storage="Neo4JStorage",
+        graph_storage_kwargs={"connection_timeout": 15})
     try:
         engine.start()
         kwargs = created[0].kwargs
         assert kwargs["vector_storage"] == "MilvusVectorDBStorage"
         assert kwargs["vector_db_storage_cls_kwargs"] == {"cosine_better_than_threshold": 0.3}
+        assert kwargs["graph_storage"] == "Neo4JStorage"
+        assert kwargs["graph_storage_cls_kwargs"] == {"connection_timeout": 15}
+        assert engine.status()["graph_storage"] == "Neo4JStorage"
+    finally:
+        engine.stop()
+
+
+def test_graph_storage_defaults_to_lightrag_choice(fake_lightrag, tmp_path, monkeypatch) -> None:
+    """An unset graph backend must be left out entirely, not passed as empty."""
+    created, _, _ = fake_lightrag
+    # `Settings` is a frozen dataclass, so swap the whole object.
+    monkeypatch.setattr(lightrag_engine, "settings",
+                        SimpleNamespace(lightrag_vector_storage="",
+                                        lightrag_graph_storage=""))
+    engine = lightrag_engine.LightRAGEngine(working_dir=tmp_path)
+    try:
+        engine.start()
+        assert "graph_storage" not in created[0].kwargs
+        assert engine.status()["graph_storage"] == "default"
     finally:
         engine.stop()
 

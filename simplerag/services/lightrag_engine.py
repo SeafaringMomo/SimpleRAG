@@ -51,11 +51,15 @@ class LightRAGEngine:
                  binding: LightRAGModelBinding | None = None,
                  *, workspace: str = "",
                  vector_storage: str | None = None,
-                 vector_storage_kwargs: dict[str, Any] | None = None):
+                 vector_storage_kwargs: dict[str, Any] | None = None,
+                 graph_storage: str | None = None,
+                 graph_storage_kwargs: dict[str, Any] | None = None):
         self.working_dir = Path(working_dir or lightrag_working_dir())
         self.workspace = workspace
         self.vector_storage = vector_storage or settings.lightrag_vector_storage
         self.vector_storage_kwargs = dict(vector_storage_kwargs or {})
+        self.graph_storage = graph_storage or settings.lightrag_graph_storage
+        self.graph_storage_kwargs = dict(graph_storage_kwargs or {})
         self._binding = binding
         self._rag: Any = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -94,14 +98,18 @@ class LightRAGEngine:
                 kwargs["vector_storage"] = self.vector_storage
             if self.vector_storage_kwargs:
                 kwargs["vector_db_storage_cls_kwargs"] = self.vector_storage_kwargs
+            if self.graph_storage:
+                kwargs["graph_storage"] = self.graph_storage
+            if self.graph_storage_kwargs:
+                kwargs["graph_storage_cls_kwargs"] = self.graph_storage_kwargs
             rag = LightRAG(**kwargs)
             self._run(rag.initialize_storages())
             self._rag = rag
             self._started = True
-            logger.info("LightRAG engine started dir=%s workspace=%s vector=%s "
+            logger.info("LightRAG engine started dir=%s workspace=%s vector=%s graph=%s "
                         "embedding=%s dim=%d", self.working_dir, self.workspace or "-",
-                        self.vector_storage or "default", binding.embedding_model,
-                        binding.embedding_dim)
+                        self.vector_storage or "default", self.graph_storage or "default",
+                        binding.embedding_model, binding.embedding_dim)
 
     def stop(self) -> None:
         with self._lock:
@@ -194,6 +202,7 @@ class LightRAGEngine:
             "embedding_model": self.binding.embedding_model,
             "embedding_dim": self.binding.embedding_dim,
             "vector_storage": self.vector_storage or "default",
+            "graph_storage": self.graph_storage or "default",
         }
 
 

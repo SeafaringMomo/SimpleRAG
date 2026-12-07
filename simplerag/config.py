@@ -76,6 +76,7 @@ class Settings:
     # LightRAG suffixes its collections by embedding model, so it never touches
     # the workbench's own chunk collection.
     lightrag_vector_storage: str = os.getenv("LIGHTRAG_VECTOR_STORAGE", "")
+    lightrag_graph_storage: str = os.getenv("LIGHTRAG_GRAPH_STORAGE", "")
     lightrag_workspace: str = os.getenv("LIGHTRAG_WORKSPACE", "")
     # ------------------------------------------------------------- MinerU
     mineru_url: str = os.getenv("MINERU_URL", "")
