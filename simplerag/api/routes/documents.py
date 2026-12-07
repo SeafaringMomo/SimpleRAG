@@ -52,12 +52,13 @@ async def ingest_task(task_id: str):
 
 def run_ingest_task(task_id: str, path: str, filename: str, payload: bytes,
                     content_type: str, chunk_size: int, chunk_overlap: int,
-                    embedding_model: str, collection_name: str):
+                    embedding_model: str, collection_name: str,
+                    lightrag: bool = False):
     """Background body of an upload; the temp file is removed whatever happens."""
     try:
         result = ingest(path, filename, payload, content_type, chunk_size, chunk_overlap,
                         task_id=task_id, embedding_model=embedding_model,
-                        collection_name=collection_name)
+                        collection_name=collection_name, lightrag=lightrag)
         runtime.logger.info("Ingest task completed task_id=%s document_id=%s",
                             task_id, result.get("id"))
     except Exception:
@@ -101,6 +102,8 @@ async def upload_document(
     file: UploadFile = File(...),
     chunk_size: int = Form(settings.chunk_size, ge=100, le=20000),
     chunk_overlap: int = Form(settings.chunk_overlap, ge=0, le=10000),
+    # Opt-in second index; extraction costs one or more LLM calls per chunk.
+    lightrag: bool = Form(False),
     background_tasks: BackgroundTasks = None,
 ):
     filename = os.path.basename(file.filename or "upload")
@@ -128,7 +131,7 @@ async def upload_document(
         # processing ends, so the path is handed over rather than unlinked here.
         background_tasks.add_task(run_ingest_task, task_id, temp_path, filename, payload,
                                   file.content_type or "application/octet-stream", chunk_size,
-                                  chunk_overlap, embedding_model, settings.collection)
+                                  chunk_overlap, embedding_model, settings.collection, lightrag)
         temp_path = None
         return {"task_id": task_id, "filename": filename, "status": "processing",
                 "chat_model": chat_model, "embedding_model": embedding_model,

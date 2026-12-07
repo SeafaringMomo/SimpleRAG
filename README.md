@@ -131,6 +131,7 @@ uv pip install 'lightrag-hku>=1.5.9,<2'   # 或 uv sync --extra lightrag
 | `LIGHTRAG_VECTOR_STORAGE` | 留空用 LightRAG 默认（nano-vectordb，文件在 `data/lightrag`）；设为 `MilvusVectorDBStorage` 复用现有 Milvus |
 | `LIGHTRAG_GRAPH_STORAGE` | 留空用 NetworkX（文件在 `data/lightrag`）；设为 `Neo4JStorage` 把知识图谱写进 Neo4j |
 | `LIGHTRAG_WORKSPACE` | 数据隔离命名空间，同时是 collection / 节点属性的前缀 |
+| `LIGHTRAG_AUTO_INDEX` | `true` 时每次入库都额外写入 LightRAG；默认 `false`，只在请求里显式要求时才写 |
 
 LightRAG 自己读取的键（`config.py` 不读）另有一组，键名与本项目不同：
 `NEO4J_USERNAME`（不是 `NEO4J_USER`）、`MILVUS_DB_NAME`（不是 `MILVUS_DATABASE`）、
@@ -138,6 +139,8 @@ LightRAG 自己读取的键（`config.py` 不读）另有一组，键名与本�
 完整清单见 `.env.example` 的 LightRAG 段。
 
 使用 Neo4j 时需安装驱动：`uv pip install 'neo4j>=5,<7'`。
+
+**接入流程**：原生入库（MinIO 原件 → 切分 → 向量 → Milvus）完成并落库后，若 `LIGHTRAG_AUTO_INDEX=true` 或请求里带了 `lightrag=true`，同一份已解析文档再走一遍 `simplerag/services/lightrag_ingest.py`，由 LightRAG 抽取实体/关系写入图库与向量库，不需要重新解析文件。上传接口用 multipart 字段 `lightrag`，转换入库接口用请求体字段 `lightrag`。图索引失败只写进结果里的 `lightrag_error` 并把该步标记完成，不会让已经落库的向量变成失败文档——图谱是可重建的副本。
 
 注意 LightRAG 入库成本远高于原生路径：每个 chunk 都要调用 LLM 做抽取，适合对图谱检索有收益的文档，不适合批量灌数据。
 
@@ -169,12 +172,14 @@ MCP_STORAGE_MODE=direct           # 回退到直连 Milvus / MinIO SDK
 ```
 rag_mcp/
   sdk/      共享 SDK：鉴权中间件、审计、Schema 校验、metrics
-  vector/   Milvus 服务：8 个工具，检索出参为 chunk 列表
+  vector/   Milvus 服务：9 个工具，检索出参为 chunk 列表
   object/   MinIO 服务：10 个工具，小对象内联、大对象预签名
   gateway/  API Gateway / MCP Router（P3）
 ```
 
-**向量服务工具**：`health`、`collections_list`、`collection_describe`、`chunks_search`（读）；`collection_ensure`、`chunks_upsert`、`chunks_delete`、`chunks_backfill_meta`（写）。
+**向量服务工具**：`health`、`collections_list`、`collection_describe`、`chunks_search`、`chunks_list`（读）；`collection_ensure`、`chunks_upsert`、`chunks_delete`、`chunks_backfill_meta`（写）。
+
+`chunks_list` 按 `chunk_index` 返回一个文档已存的全部片段，用于重建索引时沿用原有的页码与章节。
 
 检索出参（`chunks_search` 的 `structuredContent`）：
 
@@ -193,6 +198,8 @@ rag_mcp/
 ```
 
 `page`、`title` 在文档解析不到时降级为 `null` / 空串，不报错。
+
+**分片溯源**：入库时每段都会带上自己所在页码和最近的上级标题（`page` / `metadata.section`），由 `simplerag/parsing/document_parser.py::chunk_provenance` 从统一文档的 `pages` 块序推得，不依赖切分器。`chunks_upsert` 接受逐段的 `pages` / `sections` 两个等长列表；文档级的 `page` / `section` 仅在逐段值缺省时作为兜底。重建索引按文本匹配沿用旧元数据，文本变了的片段留空而不是给一个过期的页码。
 
 **对象服务工具**：`health`、`object_stat`、`object_get`、`object_list`、`presign_get`（读）；`bucket_ensure`、`object_put`、`object_remove`、`object_remove_prefix`、`presign_put`（写）。
 

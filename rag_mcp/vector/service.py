@@ -186,6 +186,8 @@ class VectorStore:
                       title: str = "", url: str = "", page: int | None = None,
                       doc_name: str = "", embedding_model: str = "",
                       section: str | None = None,
+                      pages: Sequence[int | None] | None = None,
+                      sections: Sequence[str | None] | None = None,
                       replace: bool = False) -> dict:
         if not chunks:
             raise VectorStoreError("chunks must not be empty")
@@ -197,9 +199,19 @@ class VectorStore:
             raise VectorStoreError("vectors have inconsistent dimensions")
         dimension = dimensions.pop()
 
+        if pages is not None and len(pages) != len(chunks):
+            raise VectorStoreError(f"{len(chunks)} chunks but {len(pages)} page numbers")
+        if sections is not None and len(sections) != len(chunks):
+            raise VectorStoreError(f"{len(chunks)} chunks but {len(sections)} sections")
+
         self.ensure_collection(client, collection, dimension)
         rows = []
         for index, (text, vector) in enumerate(zip(chunks, vectors)):
+            # Per-chunk provenance wins over the document-wide fallback: a chunk
+            # from page 12 under heading "3.2" must not be labelled with the
+            # document's first page.
+            chunk_page = pages[index] if pages is not None else page
+            chunk_section = sections[index] if sections is not None else section
             rows.append({
                 "id": f"{document_id}-{index}",
                 "doc_id": document_id,
@@ -209,9 +221,9 @@ class VectorStore:
                 "vector": list(vector),
                 "title": (title or "")[:TITLE_MAX_LENGTH] or None,
                 "url": (url or "")[:URL_MAX_LENGTH] or None,
-                "page": page,
+                "page": chunk_page,
                 "metadata": {"embedding_model": embedding_model,
-                             "section": section, "chunk_index": index},
+                             "section": chunk_section, "chunk_index": index},
             })
         try:
             if replace:
@@ -228,6 +240,40 @@ class VectorStore:
                     collection, document_id, len(rows), replace)
         return {"collection": collection, "document_id": document_id,
                 "written": len(rows), "replace": replace, "dimension": dimension}
+
+    def document_chunks(self, client: MilvusClient, collection: str,
+                        document_id: str) -> list[dict]:
+        """Every stored chunk of one document, in chunk order.
+
+        Used to carry page/section across a re-index, so the call returns the
+        same shape `search` does for the fields that matter here.
+        """
+        if not client.has_collection(collection):
+            return []
+        present = set(self.fields(client, collection))
+        output_fields = [f for f in ("id", "doc_id", "chunk_index", "content",
+                                     "title", "url", "page", "metadata")
+                         if f in present]
+        rows = client.query(
+            collection_name=collection,
+            filter=f'doc_id == "{document_id}"',
+            output_fields=output_fields,
+            limit=10000,
+            consistency_level="Strong")
+        chunks = []
+        for row in rows or []:
+            metadata = row.get("metadata") or {}
+            chunks.append({
+                "chunk_id": str(row.get("id") or ""),
+                "document_id": str(row.get("doc_id") or document_id),
+                "content": str(row.get("content") or ""),
+                "title": str(row.get("title") or ""),
+                "url": row.get("url") or None,
+                "page": row.get("page"),
+                "chunk_index": int(row.get("chunk_index") or 0),
+                "metadata": metadata if isinstance(metadata, dict) else {},
+            })
+        return sorted(chunks, key=lambda item: item["chunk_index"])
 
     def delete_chunks(self, client: MilvusClient, *, collection: str,
                       document_id: str) -> dict:

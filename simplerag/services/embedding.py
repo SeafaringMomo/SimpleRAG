@@ -77,7 +77,15 @@ def ensure_collection(client, dim: int, collection_name: str | None = None) -> b
 
 def insert_chunks(doc_id: str, doc_name: str, chunks: list[str], replace: bool = False,
                   embedding_model: str | None = None, collection_name: str | None = None,
-                  vectors: list[list[float]] | None = None) -> int:
+                  vectors: list[list[float]] | None = None,
+                  provenance: list[dict] | None = None, *, title: str = "",
+                  url: str = "") -> int:
+    """Write chunk text plus vectors; `provenance` carries per-chunk page/section.
+
+    `provenance[i]` holds `{"page": int|None, "section": str|None}` for chunk `i`.
+    `title` is the document title; when absent, the first chunk's section is used
+    so a chunk cited without a heading still has something to show.
+    """
     if not chunks:
         return 0
     collection_name = collection_name or settings.collection
@@ -88,11 +96,14 @@ def insert_chunks(doc_id: str, doc_name: str, chunks: list[str], replace: bool =
     dim = dims.pop()
     if settings.embedding_dimension and settings.embedding_dimension != dim:
         raise ValueError(f"Configured dimension {settings.embedding_dimension} differs from model dimension {dim}")
+    document_title = title or _first_section(chunks, provenance) or doc_name
     if storage_mode() == "gateway":
         from simplerag.clients import vector_store
         vector_store.upsert_chunks(collection_name, doc_id, chunks, vectors,
                                    doc_name=doc_name, replace=replace,
-                                   embedding_model=embedding_model or "")
+                                   embedding_model=embedding_model or "",
+                                   title=document_title, url=url,
+                                   provenance=provenance)
         logger.info("Vectors persisted via MCP gateway collection=%s doc_id=%s "
                     "rows=%d dimension=%d replace=%s",
                     collection_name, doc_id, len(chunks), dim, replace)
@@ -101,9 +112,19 @@ def insert_chunks(doc_id: str, doc_name: str, chunks: list[str], replace: bool =
     from simplerag.core.settings_store import milvus_client
     client = milvus_client()
     ensure_collection(client, dim, collection_name)
-    rows = [{"id": f"{doc_id}-{i}", "doc_id": doc_id, "doc_name": doc_name,
-             "chunk_index": i, "content": chunk, "vector": vector}
-            for i, (chunk, vector) in enumerate(zip(chunks, vectors))]
+    rows = []
+    for i, (chunk, vector) in enumerate(zip(chunks, vectors)):
+        info = provenance[i] if provenance and i < len(provenance) else {}
+        rows.append({
+            "id": f"{doc_id}-{i}", "doc_id": doc_id, "doc_name": doc_name,
+            "chunk_index": i, "content": chunk, "vector": vector,
+            "title": document_title,
+            "url": url or None,
+            "page": info.get("page"),
+            "metadata": {"section": info.get("section"),
+                         "embedding_model": embedding_model or "",
+                         "chunk_index": i},
+        })
     if replace:
         # Upsert current indexes, then remove stale trailing indexes.
         client.upsert(collection_name=collection_name, data=rows)
@@ -114,6 +135,15 @@ def insert_chunks(doc_id: str, doc_name: str, chunks: list[str], replace: bool =
     logger.info("Milvus vectors persisted collection=%s doc_id=%s rows=%d dimension=%d replace=%s",
                 collection_name, doc_id, len(rows), dim, replace)
     return len(rows)
+
+
+def _first_section(chunks: list[str], provenance: list[dict] | None) -> str:
+    """Title fallback: the first heading any chunk sits under."""
+    for info in provenance or []:
+        section = (info or {}).get("section")
+        if section:
+            return section
+    return ""
 
 
 def delete_document_vectors(doc_id: str, collection_name: str | None = None) -> None:

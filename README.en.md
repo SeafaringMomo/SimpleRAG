@@ -131,6 +131,7 @@ Settings (`.env`):
 | `LIGHTRAG_VECTOR_STORAGE` | Empty uses LightRAG's default (nano-vectordb under `data/lightrag`); set `MilvusVectorDBStorage` to reuse the existing Milvus |
 | `LIGHTRAG_GRAPH_STORAGE` | Empty uses NetworkX (files under `data/lightrag`); set `Neo4JStorage` to write the knowledge graph into Neo4j |
 | `LIGHTRAG_WORKSPACE` | Data isolation namespace, also the collection / node-property prefix |
+| `LIGHTRAG_AUTO_INDEX` | `true` also writes every ingested document into LightRAG; default `false`, so indexing happens only when a request asks for it |
 
 LightRAG reads a second set of keys itself (`config.py` does not), and their names
 differ from this project's: `NEO4J_USERNAME` (not `NEO4J_USER`), `MILVUS_DB_NAME`
@@ -138,6 +139,8 @@ differ from this project's: `NEO4J_USERNAME` (not `NEO4J_USER`), `MILVUS_DB_NAME
 `EMBEDDING_FUNC_MAX_ASYNC` (embedding concurrency); see `.env.example`.
 
 Neo4j needs its driver installed: `uv pip install 'neo4j>=5,<7'`.
+
+**Ingest flow**: once the native path (MinIO original → split → embed → Milvus) has committed, `LIGHTRAG_AUTO_INDEX=true` or a request carrying `lightrag=true` sends the same already-parsed document through `simplerag/services/lightrag_ingest.py`, where LightRAG extracts entities and relations into the graph and vector stores. The file is not parsed twice. The upload endpoint takes a multipart `lightrag` field; the conversion-index endpoint takes a JSON `lightrag` field. A graph failure is recorded in `lightrag_error` and the step still completes: the vectors are already durable, and the graph is a rebuildable copy.
 
 Note that LightRAG indexing costs far more than the native path: every chunk makes one or more LLM extraction calls, so it suits documents that benefit from graph retrieval rather than bulk loading.
 
@@ -169,12 +172,14 @@ Both paths are verified against the real services:
 ```
 rag_mcp/
   sdk/      shared SDK: auth middleware, audit, schema validation, metrics
-  vector/   Milvus service: 8 tools, search returns a chunk list
+  vector/   Milvus service: 9 tools, search returns a chunk list
   object/   MinIO service: 10 tools, inline small objects / presign large ones
   gateway/  API gateway / MCP router (P3)
 ```
 
-**Vector tools**: `health`, `collections_list`, `collection_describe`, `chunks_search` (read); `collection_ensure`, `chunks_upsert`, `chunks_delete`, `chunks_backfill_meta` (write).
+**Vector tools**: `health`, `collections_list`, `collection_describe`, `chunks_search`, `chunks_list` (read); `collection_ensure`, `chunks_upsert`, `chunks_delete`, `chunks_backfill_meta` (write).
+
+`chunks_list` returns every stored chunk of one document in `chunk_index` order, so a re-index can carry the recorded page and section forward.
 
 Search result (`chunks_search` `structuredContent`):
 
@@ -193,6 +198,8 @@ Search result (`chunks_search` `structuredContent`):
 ```
 
 `page` and `title` degrade to `null` / empty string when the parser could not provide them; they never fail the call.
+
+**Chunk provenance**: every stored chunk carries the page it starts on and the nearest preceding heading (`page` / `metadata.section`), derived from the unified document's `pages` block order by `simplerag/parsing/document_parser.py::chunk_provenance` — not from the chunker. `chunks_upsert` takes two equally long per-chunk lists, `pages` and `sections`; the document-wide `page` / `section` are only a fallback when those are omitted. A re-index carries the previous metadata over by matching chunk text, leaving a changed chunk blank instead of labelling it with a stale page.
 
 **Object tools**: `health`, `object_stat`, `object_get`, `object_list`, `presign_get` (read); `bucket_ensure`, `object_put`, `object_remove`, `object_remove_prefix`, `presign_put` (write).
 

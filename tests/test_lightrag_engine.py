@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from simplerag.config import settings
 from simplerag.services import lightrag_engine
 
 
@@ -182,6 +183,8 @@ def test_status_reports_configuration(fake_lightrag, tmp_path) -> None:
         assert status["started"] is True
         assert status["embedding_dim"] == 8
         assert status["workspace"] == "ws1"
-        assert status["vector_storage"] == "default"
+        # The engine reports the configuration it was given; with nothing
+        # passed it mirrors `.env`, and `default` only when that is empty too.
+        assert status["vector_storage"] == (settings.lightrag_vector_storage or "default")
     finally:
         engine.stop()

@@ -143,7 +143,8 @@ def conversion_preview(conversion: dict, limit: int = 4000) -> dict:
 
 def index_conversion(conversion_id: str, chunk_size: int, chunk_overlap: int,
                      *, task_id: str, embedding_model: str | None = None,
-                     collection_name: str | None = None) -> dict:
+                     collection_name: str | None = None,
+                     lightrag: bool = False) -> dict:
     """Chunk + embed an already-converted document.
 
     The original file is not parsed again: the stored unified JSON is reused and
@@ -206,7 +207,7 @@ def index_conversion(conversion_id: str, chunk_size: int, chunk_overlap: int,
                                  document=document, chunk_size=chunk_size,
                                  chunk_overlap=chunk_overlap, task_id=task_id,
                                  embedding_model=embedding_model,
-                                 collection_name=collection_name)
+                                 collection_name=collection_name, lightrag=lightrag)
     except Exception as exc:
         with connection() as db:
             db.execute("UPDATE documents SET status='error',error=? WHERE id=?",

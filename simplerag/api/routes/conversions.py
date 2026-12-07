@@ -36,6 +36,8 @@ CONVERSION_ALLOWED = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp",
 class ConversionIndexRequest(BaseModel):
     chunk_size: int = Field(ge=100, le=20000)
     chunk_overlap: int = Field(ge=0, le=10000)
+    # Opt-in second index; extraction costs one or more LLM calls per chunk.
+    lightrag: bool = False
 
 
 class ConversionDownloadRequest(BaseModel):
@@ -172,7 +174,8 @@ async def conversion_index(conversion_id: str, req: ConversionIndexRequest,
     def job():
         try:
             index_conversion(conversion_id, req.chunk_size, req.chunk_overlap,
-                             task_id=task_id, embedding_model=embedding_model)
+                             task_id=task_id, embedding_model=embedding_model,
+                             lightrag=req.lightrag)
         except Exception:
             runtime.logger.exception("Conversion indexing failed conversion_id=%s",
                                      conversion_id)

@@ -122,7 +122,8 @@ def create_ingest_task(task_id: str, filename: str) -> None:
                    ("upload", "文档上传"), ("minio", "保存原文件到 MinIO"),
                    ("split", "文本提取与切分"), ("embedding", "调用 BGE 生成向量"),
                    ("collection", "检查/创建并加载 Milvus collection"),
-                   ("persist", "保存切分文本与向量到 Milvus")]]
+                   ("persist", "保存切分文本与向量到 Milvus"),
+                   ("lightrag", "写入 LightRAG 图谱索引")]]
     with connection() as db:
         db.execute("INSERT INTO ingest_tasks(id,filename,status,current_step,created_at,updated_at,details) VALUES(?,?,?,?,?,?,?)",
                    (task_id, filename, "processing", "upload", now, now, json.dumps(details, ensure_ascii=False)))
@@ -138,10 +139,19 @@ def update_ingest_task(task_id: str, step: str, status: str, message: str = "", 
         if not row:
             return
         details = json.loads(row["details"])
+        known = False
         for item in details:
             if item["key"] == step:
                 item.update(status=status, message=message)
+                known = True
                 break
+        if not known:
+            # A step the task was not created with (an optional stage such as
+            # LightRAG indexing). Append it rather than dropping the update:
+            # otherwise the stage would run invisibly and its failure would be
+            # lost from the task record.
+            details.append({"key": step, "label": step, "status": status,
+                            "message": message})
         db.execute("UPDATE ingest_tasks SET details=?,current_step=?,status=?,updated_at=?,error=COALESCE(?,error),document_id=COALESCE(?,document_id) WHERE id=?",
                    (json.dumps(details, ensure_ascii=False), step,
                     task_status or row["status"], now, error, document_id, task_id))

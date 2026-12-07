@@ -139,11 +139,18 @@ def ingest_document(*, doc_id: str, filename: str, path: str | None, raw: bytes 
                     content_type: str, document: dict | None = None,
                     chunk_size: int | None = None, chunk_overlap: int | None = None,
                     task_id: str | None = None, embedding_model: str | None = None,
-                    collection_name: str | None = None) -> dict:
+                    collection_name: str | None = None,
+                    lightrag: bool = False) -> dict:
     """Shared ingest body used by both the upload path and the conversion path.
 
     `document` short-circuits parsing so a file already converted by MinerU is
     not sent to the service twice.
+
+    `lightrag=True` additionally indexes the document into the LightRAG graph
+    index (`LIGHTRAG_AUTO_INDEX=true` does the same for every upload). The
+    graph index is a second, independently rebuildable copy; a failure there is
+    recorded in the result rather than failing an ingest whose vectors are
+    already durable.
     """
     from simplerag.parsing import document_parser
     chunk_size = chunk_size if chunk_size is not None else settings.chunk_size
@@ -177,6 +184,9 @@ def ingest_document(*, doc_id: str, filename: str, path: str | None, raw: bytes 
     if not chunks:
         raise ValueError("No text was extracted from the uploaded document")
     converter = (document.get("source") or {}).get("converter", "")
+    # Page and section per chunk, recovered from the parsed page structure; a
+    # parser without pages yields None and the metadata simply stays empty.
+    provenance = document_parser.chunk_provenance(document, chunks)
     step("split", "completed",
          f"已通过 {converter} 解析 {document.get('metadata', {}).get('page_count', 0)} 页，"
          f"提取 {len(text)} 个字符，切分为 {len(chunks)} 段")
@@ -203,7 +213,9 @@ def ingest_document(*, doc_id: str, filename: str, path: str | None, raw: bytes 
     step("persist", "processing", "正在写入文本片段和向量")
     count = insert_chunks(doc_id, filename, chunks, replace=False,
                           embedding_model=embedding_model, collection_name=target_collection,
-                          vectors=vectors)
+                          vectors=vectors, provenance=provenance,
+                          title=os.path.splitext(filename)[0],
+                          url=f"minio://{settings.minio_bucket}/{object_key}")
     step("persist", "completed", f"已写入 {count} 条记录")
     with connection() as db:
         db.execute("UPDATE documents SET object_key=?,status='ready',chunks=?,chunk_size=?,chunk_overlap=?,embedding_model=?,collection_name=? WHERE id=?",
@@ -213,16 +225,40 @@ def ingest_document(*, doc_id: str, filename: str, path: str | None, raw: bytes 
                 doc_id, count, chunk_size, chunk_overlap, converter)
     if task_id:
         update_ingest_task(task_id, "persist", "completed", f"已写入 {count} 条记录",
+                           task_status="processing", document_id=doc_id)
+
+    lightrag_result, lightrag_error = None, ""
+    from simplerag.services import lightrag_ingest
+    if lightrag or lightrag_ingest.auto_index_enabled():
+        step("lightrag", "processing", "正在写入 LightRAG 图谱索引")
+        try:
+            lightrag_result = lightrag_ingest.index_if_configured(
+                doc_id, filename, document, requested=lightrag,
+                progress=lambda key, message: step(key, "processing", message))
+            step("lightrag", "completed", "LightRAG 图谱索引已写入")
+        except Exception as exc:
+            # The native index is durable already; the graph copy is rebuildable,
+            # so this degrades the result instead of failing the document.
+            lightrag_error = str(exc)[:500]
+            step("lightrag", "completed", f"LightRAG 索引失败：{lightrag_error[:120]}")
+            logger.warning("LightRAG indexing failed doc_id=%s error=%s", doc_id, lightrag_error)
+
+    if task_id:
+        update_ingest_task(task_id, "persist", "completed", f"已写入 {count} 条记录",
                            task_status="completed", document_id=doc_id)
-    return {"id": doc_id, "name": filename, "status": "ready", "chunks": count,
-            "chunk_size": chunk_size, "chunk_overlap": chunk_overlap, "duplicate": False,
-            "converter": converter}
+    result = {"id": doc_id, "name": filename, "status": "ready", "chunks": count,
+              "chunk_size": chunk_size, "chunk_overlap": chunk_overlap, "duplicate": False,
+              "converter": converter}
+    if lightrag_result is not None or lightrag_error:
+        result["lightrag"] = lightrag_result
+        result["lightrag_error"] = lightrag_error
+    return result
 
 
 def ingest(path: str, filename: str, raw: bytes, content_type: str,
            chunk_size: int | None = None, chunk_overlap: int | None = None,
            *, task_id: str | None = None, embedding_model: str | None = None,
-           collection_name: str | None = None) -> dict:
+           collection_name: str | None = None, lightrag: bool = False) -> dict:
     chunk_size = chunk_size if chunk_size is not None else settings.chunk_size
     chunk_overlap = chunk_overlap if chunk_overlap is not None else settings.chunk_overlap
     # Validate even when the file hash already exists.
@@ -265,7 +301,8 @@ def ingest(path: str, filename: str, raw: bytes, content_type: str,
         return ingest_document(doc_id=doc_id, filename=filename, path=path, raw=raw,
                                content_type=content_type, chunk_size=chunk_size,
                                chunk_overlap=chunk_overlap, task_id=task_id,
-                               embedding_model=embedding_model, collection_name=collection_name)
+                               embedding_model=embedding_model, collection_name=collection_name,
+                               lightrag=lightrag)
     except Exception as exc:
         with connection() as db:
             db.execute("UPDATE documents SET status='error',error=? WHERE id=?", (str(exc)[:2000], doc_id))
@@ -277,6 +314,31 @@ def ingest(path: str, filename: str, raw: bytes, content_type: str,
             update_ingest_task(task_id, failed_step, "failed", str(exc)[:300],
                                task_status="failed", error=str(exc)[:2000], document_id=doc_id)
         raise
+
+
+def _carry_over_provenance(doc_id: str, collection_name: str,
+                           chunks: list[str]) -> list[dict] | None:
+    """Reuse page/section recorded for this document's previous chunks.
+
+    Matched by chunk text, so an unchanged chunk keeps its citation and a chunk
+    whose text changed gets `None` rather than a stale page number. Returns
+    `None` when nothing can be recovered, which leaves provenance unset.
+    """
+    from simplerag.clients.vector_store import storage_mode
+    if storage_mode() != "gateway":
+        return None
+    try:
+        from simplerag.clients import vector_store
+        if not vector_store.has_collection(collection_name):
+            return None
+        previous = vector_store.document_chunks(collection_name, doc_id)
+    except Exception as exc:
+        logger.warning("Provenance carry-over skipped doc_id=%s error=%s", doc_id, exc)
+        return None
+    by_text = {item.get("content"): item for item in previous if item.get("content")}
+    return [{"page": (by_text.get(chunk) or {}).get("page"),
+             "section": ((by_text.get(chunk) or {}).get("metadata") or {}).get("section")}
+            for chunk in chunks]
 
 
 def reindex_document(doc_id: str, chunk_size: int, chunk_overlap: int) -> dict:
@@ -297,8 +359,14 @@ def reindex_document(doc_id: str, chunk_size: int, chunk_overlap: int) -> dict:
             raise ValueError("No text was extracted from the document")
         embedding_model = row["embedding_model"] or settings.embedding_model
         collection_name = row["collection_name"] or settings.collection
+        # Re-indexing an original re-parses it as plain text, so there is no page
+        # structure to derive provenance from. Carry over what the previous
+        # chunks recorded rather than blanking it out: the page a chunk came from
+        # does not change just because it was re-chunked.
+        provenance = _carry_over_provenance(doc_id, collection_name, chunks)
         count = insert_chunks(doc_id, row["name"], chunks, replace=True,
-                              embedding_model=embedding_model, collection_name=collection_name)
+                              embedding_model=embedding_model, collection_name=collection_name,
+                              provenance=provenance)
         with connection() as db:
             db.execute("UPDATE documents SET status='ready',chunks=?,chunk_size=?,chunk_overlap=?,error=NULL WHERE id=?",
                        (count, chunk_size, chunk_overlap, doc_id))

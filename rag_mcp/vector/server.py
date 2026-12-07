@@ -34,6 +34,7 @@ TOOL_SCOPES = {
     "chunks_upsert": SCOPE_WRITE,
     "chunks_delete": SCOPE_WRITE,
     "chunks_backfill_meta": SCOPE_WRITE,
+    "chunks_list": SCOPE_READ,
 }
 
 
@@ -161,12 +162,19 @@ def build_server(settings: McpSettings | None = None,
                       vectors: list[str], title: str = "", url: str = "",
                       page: int | None = None, doc_name: str = "",
                       embedding_model: str = "", section: str | None = None,
+                      pages: list[int | None] | None = None,
+                      sections: list[str | None] | None = None,
                       encoding: str = "f32_base64",
                       replace: bool = False) -> contracts.UpsertResult:
         """Write chunk text plus pre-computed vectors for one document.
 
         `vectors` are base64 little-endian float32 blobs, one per chunk. With
         `replace=True` stale trailing chunks of the document are removed.
+
+        `pages` / `sections` give per-chunk provenance (one entry per chunk);
+        `page` / `section` are the document-wide fallback used when they are
+        omitted. Per-chunk values win, because a chunk from page 12 must not
+        inherit the page of the document's first chunk.
         """
         try:
             name = validation.collection_name(collection)
@@ -175,16 +183,46 @@ def build_server(settings: McpSettings | None = None,
                 raise validation.ValidationFailure("chunks must not be empty")
             if encoding != "f32_base64":
                 raise validation.ValidationFailure("vectors must be encoded as f32_base64")
+            # Validate provenance lengths at the tool boundary, not only in the
+            # store: a mismatched list would otherwise silently pair chunk 0
+            # with page 1 and leave the last chunk unlabelled.
+            if pages is not None and len(pages) != len(chunks):
+                raise validation.ValidationFailure(
+                    f"{len(chunks)} chunks but {len(pages)} page numbers")
+            if sections is not None and len(sections) != len(chunks):
+                raise validation.ValidationFailure(
+                    f"{len(chunks)} chunks but {len(sections)} sections")
             decoded = validation.decode_vectors(vectors)
             client = store.client(timeout=30)
             payload = store.upsert_chunks(
                 client, collection=name, document_id=doc, chunks=chunks,
                 vectors=decoded, title=title, url=url, page=page,
                 doc_name=doc_name, embedding_model=embedding_model,
-                section=section, replace=replace)
+                section=section, pages=pages, sections=sections, replace=replace)
             return validation.validate_output(
                 contracts.UpsertResult, payload,
                 server=SERVER_NAME, tool="chunks_upsert")
+        except Exception as exc:
+            raise _fail(exc) from exc
+
+    @server.tool()
+    def chunks_list(collection: str, document_id: str) -> contracts.DocumentChunks:
+        """List every stored chunk of one document, in chunk order.
+
+        Reads back what a previous write recorded (page, section, title, url), so
+        a re-index can carry that provenance forward instead of blanking it.
+        """
+        try:
+            name = validation.collection_name(collection)
+            doc = validation.document_id(document_id)
+            client = store.client(timeout=20)
+            chunks = store.document_chunks(client, name, doc)
+            payload = {"collection": name, "document_id": doc,
+                       "count": len(chunks),
+                       "chunks": [validation.validate_output(
+                           contracts.RetrievedChunk, chunk,
+                           server=SERVER_NAME, tool="chunks_list") for chunk in chunks]}
+            return contracts.DocumentChunks.model_validate(payload)
         except Exception as exc:
             raise _fail(exc) from exc
 

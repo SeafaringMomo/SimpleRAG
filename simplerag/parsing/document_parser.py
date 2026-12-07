@@ -327,3 +327,87 @@ def load_json(payload: bytes | str) -> dict:
     if isinstance(payload, bytes):
         payload = payload.decode("utf-8")
     return json.loads(payload)
+
+
+# ------------------------------------------------------ chunk provenance
+def _render_block(block: dict) -> str:
+    """One block rendered the same way `blocks_to_markdown` renders it.
+
+    Kept in step with that function: the provenance spans are measured on the
+    flattened text, so a block rendered differently here would shift every
+    downstream offset.
+    """
+    kind = block.get("type")
+    text = (block.get("text") or "").strip()
+    if kind == "page_number":
+        return ""
+    if kind == "title" and text:
+        level = min(max(int(block.get("level") or 1), 1), 6)
+        return "#" * level + " " + text
+    if kind == "image":
+        name = block.get("image") or ""
+        return f"![{text}]({name})" if name else text
+    if kind == "equation" and text and not text.startswith("$$"):
+        return f"$${text}$$"
+    if kind == "code" and text:
+        return "```\n" + text + "\n```"
+    return text
+
+
+def chunk_provenance(document: dict, chunks: list[str]) -> list[dict]:
+    """Map each chunk back to its page and nearest preceding heading.
+
+    The chunker works on flattened text, so position is recovered by locating
+    each chunk in that text and asking which page's span it starts in. Page
+    spans come from the document's own block order, so a parser that reports
+    pages yields per-chunk page numbers and one that does not yields `None`.
+
+    The section is the last `title` block at or before the chunk's start — what
+    a citation wants ("3.2 Measured throughput") rather than the document title
+    repeated on every chunk.
+
+    Returns one dict per chunk with `page` (as the parser reports it, 0-based)
+    and `section` (heading text or `None`).
+    """
+    text = document_text(document)
+    pages = document.get("pages") or []
+
+    spans: list[tuple[int, int, int]] = []   # (start, end, page_idx)
+    headings: list[tuple[int, str]] = []     # (start, heading)
+    cursor = 0
+    for page in pages:
+        page_start = cursor
+        for block in page.get("blocks", []):
+            rendered = _render_block(block)
+            if not rendered:
+                continue
+            if block.get("type") == "title":
+                headings.append((cursor, rendered.lstrip("# ").strip()))
+            cursor += len(rendered) + 2      # "\n\n" join
+        page_number = page.get("page_idx")
+        if cursor > page_start and isinstance(page_number, int):
+            spans.append((page_start, cursor, page_number))
+
+    result: list[dict] = []
+    search_from = 0
+    for chunk in chunks:
+        start = text.find(chunk, search_from)
+        if start < 0:                        # repeated text out of order
+            start = text.find(chunk)
+        if start < 0:
+            result.append({"page": None, "section": None})
+            continue
+        search_from = start
+
+        page = None
+        for span_start, span_end, page_number in spans:
+            if span_start <= start < span_end:
+                page = page_number
+                break
+        section = None
+        for heading_start, heading in headings:
+            if heading_start > start:
+                break
+            section = heading
+        result.append({"page": page, "section": section})
+    return result

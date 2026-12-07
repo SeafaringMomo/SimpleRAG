@@ -65,9 +65,15 @@ def upsert_chunks(collection: str, document_id: str, chunks: list[str],
                   vectors: Sequence[Sequence[float]], *, doc_name: str = "",
                   embedding_model: str = "", replace: bool = False,
                   title: str = "", url: str = "", page: int | None = None,
-                  section: str | None = None) -> dict:
-    """Write a document's chunks. `replace` drops stale trailing chunks."""
-    return _client().call("chunks_upsert", {
+                  section: str | None = None,
+                  provenance: Sequence[dict] | None = None) -> dict:
+    """Write a document's chunks. `replace` drops stale trailing chunks.
+
+    `provenance[i]` may carry `page` and `section` for chunk `i`; when given it
+    is sent as two parallel lists, because the service takes per-chunk values
+    and the document-wide `page` / `section` only as a fallback.
+    """
+    arguments = {
         "collection": collection,
         "document_id": document_id,
         "chunks": list(chunks),
@@ -79,7 +85,11 @@ def upsert_chunks(collection: str, document_id: str, chunks: list[str],
         "url": url,
         "page": page,
         "section": section,
-    }, timeout=120)
+    }
+    if provenance is not None:
+        arguments["pages"] = [(item or {}).get("page") for item in provenance]
+        arguments["sections"] = [(item or {}).get("section") for item in provenance]
+    return _client().call("chunks_upsert", arguments, timeout=120)
 
 
 def delete_document(collection: str, document_id: str) -> dict:
@@ -96,6 +106,14 @@ def search(collection: str, vector: Sequence[float], top_k: int = 5,
         "top_k": int(top_k),
         "filter": filter,
     }, timeout=60)
+    return list(payload.get("chunks", []))
+
+
+def document_chunks(collection: str, document_id: str) -> list[dict]:
+    """Every stored chunk of one document, in chunk order."""
+    payload = _client().call("chunks_list",
+                             {"collection": collection, "document_id": document_id},
+                             timeout=60)
     return list(payload.get("chunks", []))
 
 

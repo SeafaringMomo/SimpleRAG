@@ -47,6 +47,14 @@ class SearchQuery(BaseModel):
     filter: str | None = None
 
 
+class DocumentChunks(BaseModel):
+    """Every chunk of one document, ordered by `chunk_index`."""
+    collection: str
+    document_id: str
+    count: int = 0
+    chunks: list[RetrievedChunk] = Field(default_factory=list)
+
+
 class SearchResult(BaseModel):
     chunks: list[RetrievedChunk]
     total: int

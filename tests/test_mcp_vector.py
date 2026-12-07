@@ -125,6 +125,12 @@ class FakeVectorStore:
     def delete_chunks(self, client, *, collection, document_id) -> dict:
         return {"collection": collection, "document_id": document_id, "deleted": True}
 
+    def document_chunks(self, client, collection, document_id) -> list[dict]:
+        self.listed = (collection, document_id)
+        return [{"chunk_id": "doc1-0", "document_id": document_id, "content": "a",
+                 "title": "T", "url": None, "page": 4, "chunk_index": 0,
+                 "metadata": {"section": "2.1", "chunk_index": 0}}]
+
     def backfill_metadata(self, client, *, collection, document_id, items) -> dict:
         return {"collection": collection, "requested": len(list(items)), "updated": 1}
 
@@ -301,3 +307,54 @@ def test_metrics_count_denied_and_errors(vector_server, monkeypatch) -> None:
     assert 'mcp_tool_calls_total{server="vector",status="ok",tool="health"}' in text
     assert 'mcp_tool_calls_total{server="vector",status="error",tool="chunks_search"}' in text
     assert "mcp_tool_latency_seconds_count" in text
+
+
+def test_vector_upsert_accepts_per_chunk_provenance(vector_server) -> None:
+    """A chunk from page 12 must not be labelled with the document's page."""
+    server, store, _ = vector_server
+    vectors = [validation.encode_vector([0.1, 0.2, 0.3]),
+               validation.encode_vector([0.4, 0.5, 0.6])]
+
+    async def main():
+        async with Client(server, raise_exceptions=True) as client:
+            return await client.call_tool("chunks_upsert", {
+                "collection": "tmp_documents", "document_id": "doc1",
+                "chunks": ["a", "b"], "vectors": vectors, "page": 99,
+                "pages": [1, 2], "sections": ["Intro", "Methods"]})
+
+    data = payload(run(main()))
+    assert data["written"] == 2
+    written = store.written["doc1"]
+    # The service receives per-chunk lists; the page fallback is the caller's
+    # document-wide value and is only used when the lists are absent.
+    assert written["pages"] == [1, 2]
+    assert written["sections"] == ["Intro", "Methods"]
+
+
+def test_vector_upsert_rejects_mismatched_provenance(vector_server) -> None:
+    server, store, _ = vector_server
+    vectors = [validation.encode_vector([0.1, 0.2, 0.3])]
+
+    async def main():
+        async with Client(server) as client:
+            return await client.call_tool("chunks_upsert", {
+                "collection": "tmp_documents", "document_id": "doc1",
+                "chunks": ["a"], "vectors": vectors, "pages": [1, 2]})
+
+    assert run(main()).is_error is True
+    assert "doc1" not in store.written
+
+
+def test_vector_chunks_list_returns_stored_provenance(vector_server) -> None:
+    server, store, _ = vector_server
+
+    async def main():
+        async with Client(server, raise_exceptions=True) as client:
+            return await client.call_tool("chunks_list", {
+                "collection": "tmp_documents", "document_id": "doc1"})
+
+    data = payload(run(main()))
+    assert data["count"] == 1
+    assert data["chunks"][0]["page"] == 4
+    assert data["chunks"][0]["metadata"]["section"] == "2.1"
+    assert store.listed == ("tmp_documents", "doc1")
