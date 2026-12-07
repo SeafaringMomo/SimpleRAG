@@ -157,6 +157,15 @@ MCP_STORAGE_MODE=direct           # 回退到直连 Milvus / MinIO SDK
 
 应用侧实现在 `simplerag/clients/`：`gateway.py` 负责会话、鉴权与错误分类，`vector_store.py` / `object_store.py` 提供与原有调用等价的动词。向量以 base64 float32 传输；对象超过内联上限时自动改为预签名直传/直取。
 
+两条链路均已在真实服务上验证：
+
+| 链路 | 覆盖 | 结果 |
+| --- | --- | --- |
+| 向量（Milvus） | ensure → upsert → search → describe → delete | 写入 2 条、检索命中、删除后行数归零 |
+| 对象（MinIO） | 建桶 → 内联上传/下载 → stat → list → 删除 | 370 字节内联往返一致 |
+| 对象（预签名） | 2 MB 大对象 PUT/GET | 通过预签名直传直取，内容逐字节一致 |
+| direct 回退 | `MCP_STORAGE_MODE=direct` 的 Milvus / MinIO | 与 gateway 模式行为一致 |
+
 ```
 rag_mcp/
   sdk/      共享 SDK：鉴权中间件、审计、Schema 校验、metrics

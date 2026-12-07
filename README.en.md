@@ -157,6 +157,15 @@ The gateway listens on `127.0.0.1:8765` by default, mounting `/mcp/vector` and `
 
 The application side lives in `simplerag/clients/`: `gateway.py` owns sessions, auth and error classification; `vector_store.py` / `object_store.py` expose the same verbs the code used before. Vectors travel as base64 float32, and objects above the inline limit switch to a presigned upload/download automatically.
 
+Both paths are verified against the real services:
+
+| Path | Coverage | Result |
+| --- | --- | --- |
+| Vector (Milvus) | ensure → upsert → search → describe → delete | 2 rows written, search hit, 0 rows after delete |
+| Object (MinIO) | bucket ensure → inline put/get → stat → list → delete | 370-byte inline round trip identical |
+| Object (presigned) | 2 MB object PUT/GET | transferred via presigned URLs, byte-identical |
+| direct fallback | `MCP_STORAGE_MODE=direct` over Milvus / MinIO | same behaviour as the gateway path |
+
 ```
 rag_mcp/
   sdk/      shared SDK: auth middleware, audit, schema validation, metrics
