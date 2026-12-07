@@ -15,6 +15,20 @@ A single-user FastAPI web prototype: OpenAI-compatible model health checks and c
 | Token Usage | Per-model call counts and tokens, plus a recent-call table |
 | Storage Settings | Edit the MinIO / Milvus host and port at runtime, and jump to each service's management console |
 
+## Topology: every external component is remote
+
+**Only the workbench and the MCP gateway run on this machine.** Everything below is deployed on a remote host and reached through the address in `.env`; this repository contains no installer or compose file for any of them.
+
+| Component | Purpose | Default port | Settings |
+| --- | --- | --- | --- |
+| Model gateway (OpenAI-compatible) | chat / embedding | provider-dependent | `AI_BASE_URL`, `AI_API_KEY`, `CHAT_MODEL`, `EMBEDDING_MODEL` |
+| MinerU | document parsing | 30080 | `MINERU_URL` |
+| Milvus | vector storage | 19530 (gRPC) | `MILVUS_URI` |
+| MinIO | object storage | 9000 (S3 API) | `MINIO_ENDPOINT` |
+| Neo4j | LightRAG graph storage (optional) | 7687 (bolt) | `NEO4J_URI` |
+
+Address forms: `MILVUS_URI=http://10.63.59.6:19530`, `MINIO_ENDPOINT=10.63.59.6:9000`, `NEO4J_URI=bolt://10.63.59.6:7687`, `MINERU_URL=http://<host>:30080`. When one is unreachable its features fail without taking the others down, and the Overview page reports each one separately.
+
 ## Storage settings and auto-provisioning
 
 The **Storage Settings** page lets you change the Milvus (gRPC, default `19530`) and MinIO (S3 API, default `9000`) host and port. Changes take effect immediately and are stored in the local SQLite database (`app_settings` table) — **`.env` is never rewritten**. "Restore .env defaults" clears the overrides. The page also provides direct links to:
@@ -32,10 +46,10 @@ Tolerance:
 ## Configuration
 
 ```bash
-cp .env.example .env      # then fill in AI_API_KEY and the service endpoints
+cp .env.example .env      # then fill in AI_API_KEY and the remote service endpoints
 ```
 
-`.env` holds secrets — **never commit it to any repository or send it to any external service**. Only `.env.example` belongs in git.
+`.env.example` mirrors `.env` section for section — model services / Milvus·MinIO / MinerU / Neo4j / LightRAG / MCP gateway / local runtime — and every password or key in it is blank or a placeholder. `.env` holds secrets — **never commit it to any repository or send it to any external service**. Only `.env.example` belongs in git.
 
 ## Running
 

@@ -15,6 +15,20 @@
 | Token 用量 | 按模型统计调用次数与 Token，最近调用明细 |
 | 存储设置 | 在线修改 MinIO / Milvus 的 IP 与端口，一键跳转各自管理界面 |
 
+## 服务拓扑：外部组件均为远程服务
+
+**本机只运行工作台与 MCP 网关**，下列组件全部部署在远程主机，通过 `.env` 中的地址访问，本仓库不包含它们的安装或编排文件：
+
+| 组件 | 用途 | 默认端口 | 配置项 |
+| --- | --- | --- | --- |
+| 大模型网关（OpenAI 兼容） | chat / embedding | 由服务商决定 | `AI_BASE_URL`、`AI_API_KEY`、`CHAT_MODEL`、`EMBEDDING_MODEL` |
+| MinerU | 文档解析 | 30080 | `MINERU_URL` |
+| Milvus | 向量存储 | 19530（gRPC） | `MILVUS_URI` |
+| MinIO | 原件存储 | 9000（S3 API） | `MINIO_ENDPOINT` |
+| Neo4j | LightRAG 图存储（可选） | 7687（bolt） | `NEO4J_URI` |
+
+地址格式示例：`MILVUS_URI=http://10.63.59.6:19530`、`MINIO_ENDPOINT=10.63.59.6:9000`、`NEO4J_URI=bolt://10.63.59.6:7687`、`MINERU_URL=http://<host>:30080`。任一服务不可达时，相关功能报错但不影响其他功能；「总览」页的连通状态会逐个标出。
+
 ## 存储设置与自动建库
 
 「存储设置」页可修改 Milvus（gRPC，默认 19530）与 MinIO（S3 API，默认 9000）的地址和端口，保存后立即生效并写入本地 SQLite（`app_settings` 表），**不会改写 `.env`**；点「恢复 .env 默认」可清除覆盖值。页面同时提供跳转按钮：
@@ -32,10 +46,10 @@
 ## 配置
 
 ```bash
-cp .env.example .env      # 然后填写 AI_API_KEY 与各服务地址
+cp .env.example .env      # 然后填写 AI_API_KEY 与各远程服务地址
 ```
 
-`.env` 含密钥，**不要提交到任何仓库或外部服务**；仓库只保留 `.env.example`。
+`.env.example` 与 `.env` 结构一一对应，按「模型服务 / Milvus·MinIO / MinerU / Neo4j / LightRAG / MCP 网关 / 本机运行」分段；模板中所有密码与密钥均为空或占位值。`.env` 含密钥，**不要提交到任何仓库或外部服务**；仓库只保留 `.env.example`。
 
 ## 启动
 
