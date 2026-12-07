@@ -156,7 +156,19 @@ MCP_STORAGE_MODE=gateway          # 应用经 MCP 服务读写存储（默认）
 MCP_STORAGE_MODE=direct           # 回退到直连 Milvus / MinIO SDK
 ```
 
-网关默认 `127.0.0.1:8765`，挂载 `/mcp/vector` 与 `/mcp/object`，另有 `/healthz` 与 `/metrics`。`MCP_AUTH_MODE=dev` 使用 `MCP_DEV_TOKEN`；`oauth` 走授权码 + PKCE，并在本地确认页输入 `MCP_ADMIN_PASSWORD`。网关只允许绑定回环地址——它承载 bearer token 和未加密的确认表单。
+网关默认 `127.0.0.1:8765`，挂载 `/mcp/vector` 与 `/mcp/object`，另有 `/healthz` 与 `/metrics`。
+
+**给外部团队接入**：同一进程还提供 `/v1` REST/JSON 接口（`GET /v1/openapi.json` 是机器可读描述），不需要 MCP SDK。接口契约、鉴权流程与错误语义见 [`rag_mcp/INTERFACE.md`](rag_mcp/INTERFACE.md)。
+
+**独立部署**：`rag_mcp` 不 import `simplerag`，可单独打包成 wheel 装进任何 Python 3.12 环境：
+
+```bash
+scripts/build_rag_mcp_wheel.sh              # 输出 rag_mcp/dist/rag_mcp-0.1.0-py3-none-any.whl
+pip install rag_mcp-0.1.0-py3-none-any.whl  # 只带 mcp / pymilvus / minio 等存储依赖
+mcp-gateway                                 # 服务与网关一起启动
+```
+
+wheel 装进 site-packages 后，`.env` 与默认 `data/` 放在**启动目录**（或设 `RAG_MCP_HOME`、`RAG_MCP_ENV_FILE`），不要指望它出现在 site-packages 里。`MCP_AUTH_MODE=dev` 使用 `MCP_DEV_TOKEN`；`oauth` 走授权码 + PKCE，并在本地确认页输入 `MCP_ADMIN_PASSWORD`。网关只允许绑定回环地址——它承载 bearer token 和未加密的确认表单。
 
 应用侧实现在 `simplerag/clients/`：`gateway.py` 负责会话、鉴权与错误分类，`vector_store.py` / `object_store.py` 提供与原有调用等价的动词。向量以 base64 float32 传输；对象超过内联上限时自动改为预签名直传/直取。
 

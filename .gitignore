@@ -11,6 +11,10 @@ venv/
 *.egg-info/
 .pytest_cache/
 
+# Wheel build output (`scripts/build_rag_mcp_wheel.sh`)
+build/
+dist/
+
 # Local runtime data (SQLite ledger, uploaded temp files, logs)
 data/
 logs/

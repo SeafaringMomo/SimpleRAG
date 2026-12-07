@@ -9,6 +9,7 @@ import base64
 import binascii
 import logging
 
+from mcp.server.auth.provider import TokenVerifier
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -47,7 +48,13 @@ def _fail(exc: Exception) -> ToolError:
 
 
 def build_server(settings: McpSettings | None = None,
-                 audit: AuditLog | None = None) -> MCPServer:
+                 audit: AuditLog | None = None,
+                 token_verifier: TokenVerifier | None = None) -> MCPServer:
+    """Construct the object MCP service.
+
+    Auth mirrors `rag_mcp.vector.server.build_server`: a gateway-supplied
+    verifier in `oauth` mode, the shared dev token otherwise.
+    """
     settings = settings or load_settings()
     audit = audit or AuditLog(settings.audit_database)
     store = ObjectStore(settings)
@@ -62,13 +69,18 @@ def build_server(settings: McpSettings | None = None,
             "originals and archives. Keys look like documents/<doc_id>/<name> and "
             "conversions/<conversion_id>/... ."),
         version=settings.service_version,
-        # The gateway verifies the bearer token in oauth mode; dev mode stands alone.
-        auth=None if oauth_mode else AuthSettings(
+        # Auth settings are always present, so the SDK installs its bearer
+        # middleware and puts the verified caller into the request scope. In
+        # oauth mode the gateway supplies a verifier backed by the OAuth store;
+        # omitting it here was a hole: the transport accepted any request and
+        # every tool call looked anonymous, including ones with a valid token.
+        auth=AuthSettings(
             issuer_url=settings.base_url,
             resource_server_url=f"{settings.base_url}/mcp/{SERVER_NAME}",
             validate_token_resource=False),
-        token_verifier=None if oauth_mode else StaticTokenVerifier(
-            settings.dev_token, settings.dev_scope_list),
+        token_verifier=(token_verifier if oauth_mode
+                        else StaticTokenVerifier(settings.dev_token,
+                                                 settings.dev_scope_list)),
         middleware=[
             AuditMiddleware(SERVER_NAME, audit),
             ScopeGuardMiddleware(TOOL_SCOPES, SERVER_NAME, allow_anonymous=not oauth_mode),

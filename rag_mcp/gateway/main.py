@@ -33,6 +33,8 @@ from rag_mcp.gateway.oauth_provider import SimpleOAuthProvider
 from rag_mcp.gateway.store import OAuthStore
 from rag_mcp.sdk import metrics
 from rag_mcp.sdk.auth import ALL_SCOPES
+from mcp.server.auth.provider import ProviderTokenVerifier
+
 from rag_mcp.sdk.settings import McpSettings, load_settings
 
 logger = logging.getLogger(__name__)
@@ -62,6 +64,7 @@ def _health(settings: McpSettings):
             "version": settings.service_version,
             "auth_mode": settings.auth_mode,
             "mounts": ["/mcp/vector", "/mcp/object"],
+            "rest": settings.rest_base_url if settings.rest_enabled else None,
             "issuer": settings.base_url,
         })
     return endpoint
@@ -69,6 +72,67 @@ def _health(settings: McpSettings):
 
 def _metrics(_request):
     return Response(metrics.render(), media_type=metrics.CONTENT_TYPE)
+
+
+class _RestAuthMiddleware:
+    """Authenticate `/v1` requests with the same bearer token the MCP mounts use.
+
+    The MCP sub-apps get their auth from the SDK's bearer middleware inside
+    their own Starlette app. The REST routes live on the gateway app itself, so
+    they need the equivalent here — otherwise `/v1` would either be open or
+    reject every caller, depending on which side of the mount you look.
+
+    It sets `scope["user"]` / `scope["auth"]` exactly as Starlette's
+    `AuthenticationMiddleware` would, so `rag_mcp.rest` reads the caller the same
+    way in both auth modes.
+    """
+
+    PREFIX = "/v1"
+
+    def __init__(self, app, verifier, *, resource_metadata_url: str | None = None):
+        self.app = app
+        self.verifier = verifier
+        self.resource_metadata_url = resource_metadata_url
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not scope["path"].startswith(self.PREFIX):
+            await self.app(scope, receive, send)
+            return
+
+        from starlette.authentication import AuthCredentials
+        from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+
+        header = None
+        for key, value in scope.get("headers", []):
+            if key.lower() == b"authorization":
+                header = value.decode("latin-1")
+                break
+        token = header[7:].strip() if header and header.lower().startswith("bearer ") else ""
+        access = await self.verifier.verify_token(token) if token else None
+        if access is None:
+            await self._unauthorized(scope, receive, send)
+            return
+
+        user = AuthenticatedUser(access)
+        scope = dict(scope, user=user, auth=AuthCredentials(access.scopes))
+        await self.app(scope, receive, send)
+
+    async def _unauthorized(self, scope, receive, send):
+        import json
+
+        from rag_mcp.sdk import metrics
+
+        metrics.AUTH_FAILURES.labels(reason="invalid_token").inc()
+        metadata = (f', resource_metadata="{self.resource_metadata_url}"'
+                    if self.resource_metadata_url else "")
+        body = json.dumps({"error": "invalid_token",
+                           "error_description": "Authentication required"}).encode()
+        await send({"type": "http.response.start", "status": 401,
+                    "headers": [(b"content-type", b"application/json"),
+                                (b"content-length", str(len(body)).encode()),
+                                (b"www-authenticate",
+                                 f"Bearer error=\"invalid_token\"{metadata}".encode())]})
+        await send({"type": "http.response.body", "body": body})
 
 
 class _MountSlashMiddleware:
@@ -100,9 +164,6 @@ def build_app(settings: McpSettings | None = None) -> Starlette:
     from rag_mcp.object.server import build_server as build_object_server
     from rag_mcp.vector.server import build_server as build_vector_server
 
-    vector = build_vector_server(settings)
-    objects = build_object_server(settings)
-
     # Imported late so `dev` mode does not require the auth route providers.
     if oauth_mode:
         from mcp.server.auth.routes import (create_auth_routes,
@@ -129,6 +190,13 @@ def build_app(settings: McpSettings | None = None) -> Starlette:
             resource_url=AnyHttpUrl(f"{settings.base_url}/mcp/vector"),
             authorization_servers=[issuer], scopes_supported=list(ALL_SCOPES),
             resource_name="RAG storage")
+        if settings.rest_enabled:
+            # A REST client discovers the same issuer via its own resource URL;
+            # without this it would have no metadata to point at.
+            resource_routes += create_protected_resource_routes(
+                resource_url=AnyHttpUrl(f"{settings.base_url}/v1"),
+                authorization_servers=[issuer], scopes_supported=list(ALL_SCOPES),
+                resource_name="RAG storage (REST)")
         async def consent(request):
             return await consent_endpoint(provider, request)
 
@@ -137,7 +205,18 @@ def build_app(settings: McpSettings | None = None) -> Starlette:
             *resource_routes,
             Route("/authorize/consent", consent, methods=["GET", "POST"]),
         ]
+        # The provider is also the token verifier: the services get a verifier
+        # backed by the same store, so a bearer token is validated on the way in
+        # and the caller's scopes reach `ScopeGuardMiddleware`. Passing `None`
+        # here (the old behaviour) left the transport anonymous.
+        verifier = ProviderTokenVerifier(provider)
     else:
+        provider = None
+        verifier = None   # each service builds its own static verifier
+    vector = build_vector_server(settings, token_verifier=verifier)
+    objects = build_object_server(settings, token_verifier=verifier)
+
+    if not oauth_mode:
         extra_routes = [Route("/authorize/consent", lambda request: _dev_no_consent(settings),
                               methods=["GET", "POST"])]
 
@@ -154,11 +233,29 @@ def build_app(settings: McpSettings | None = None) -> Starlette:
             finally:
                 logger.info("gateway stopping")
 
+    rest_routes = []
+    if settings.rest_enabled:
+        from starlette.routing import Mount as _Mount
+        from rag_mcp.rest import routes as rest_routes_fn
+
+        if verifier is None:
+            from rag_mcp.sdk.auth import StaticTokenVerifier
+
+            rest_verifier = StaticTokenVerifier(settings.dev_token,
+                                                settings.dev_scope_list)
+        else:
+            rest_verifier = verifier
+
+        # Mounted under /v1 so the REST surface has one prefix and /v1/openapi
+        # can describe it without colliding with the MCP mounts.
+        rest_routes = [_Mount("/v1", routes=rest_routes_fn(settings))]
+
     app = Starlette(
         routes=[
             Route("/healthz", _health(settings)),
             Route("/metrics", _metrics),
             *extra_routes,
+            *rest_routes,
             # The service app owns the mount root; asking for a sub-path of "/"
             # would make every request to /mcp/vector a 307 to /mcp/vector/.
             Mount("/mcp/vector", app=vector.streamable_http_app(
@@ -167,7 +264,19 @@ def build_app(settings: McpSettings | None = None) -> Starlette:
                 streamable_http_path="/", host=settings.gateway_host)),
         ],
         lifespan=lifespan)
-    return _MountSlashMiddleware(app)
+    if settings.rest_enabled:
+        from rag_mcp.rest import rest_context
+
+        app.state.rest = rest_context(settings)
+
+    app = _MountSlashMiddleware(app)
+    if settings.rest_enabled:
+        app = _RestAuthMiddleware(
+            app, rest_verifier,
+            resource_metadata_url=(f"{settings.base_url}/.well-known/"
+                                   "oauth-protected-resource/v1")
+            if settings.auth_mode.lower() == "oauth" else None)
+    return app
 
 
 def _dev_no_consent(settings: McpSettings):

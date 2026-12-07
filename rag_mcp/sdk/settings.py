@@ -27,10 +27,41 @@ def _int(name: str, default: int) -> int:
         return default
 
 
-# Where the project root sits: this file is <root>/rag_mcp/sdk/settings.py.
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-# The MCP layer reads the same `.env` as the workbench.
-load_dotenv(PROJECT_ROOT / ".env")
+# Where the package's ancestor sits. In a source checkout this is the project
+# root (so the workbench's `.env` and `data/` are found); after `pip install` it
+# is `site-packages`, which is the wrong place for both. `RAG_MCP_HOME` below
+# fixes that case — without it a wheel install would try to write `data/` inside
+# site-packages and read no `.env` at all.
+PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _home() -> Path:
+    """The directory that holds `.env` and the default `data/`.
+
+    Precedence, first match wins:
+
+    1. `RAG_MCP_HOME` — set it explicitly in a container or systemd unit.
+    2. The current working directory, if it is a source checkout (`rag_mcp/`
+       present) or already carries a `.env`.
+    3. The package's ancestor — the workbench checkout, when imported from
+       source.
+    4. The current working directory, for a wheel install run from a service
+       directory.
+    """
+    explicit = os.getenv("RAG_MCP_HOME", "").strip()
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    cwd = Path.cwd()
+    if (cwd / "rag_mcp").is_dir() or (cwd / ".env").is_file():
+        return cwd
+    if (PACKAGE_ROOT / "rag_mcp").is_dir():
+        return PACKAGE_ROOT
+    return cwd
+
+
+PROJECT_ROOT = _home()
+# An explicit file wins; otherwise the same `.env` the workbench reads.
+load_dotenv(os.getenv("RAG_MCP_ENV_FILE") or (PROJECT_ROOT / ".env"))
 
 
 def _project_path(name: str, default: str) -> Path:
@@ -55,6 +86,9 @@ class McpSettings:
     presign_ttl: int = _int("MCP_PRESIGN_TTL", 900)
     # Service identity advertised to clients.
     service_version: str = os.getenv("MCP_SERVICE_VERSION", "0.1.0")
+    # The REST/JSON surface exists for integrations that do not speak MCP; it is
+    # on by default because that is what makes the gateway usable by any RAG.
+    rest_enabled: bool = _bool("MCP_REST_ENABLED", True)
     # ----------------------------------------------------------------- data
     settings_database: Path = field(
         default_factory=lambda: _project_path("USAGE_DATABASE", "data/usage.sqlite3"))
@@ -78,6 +112,10 @@ class McpSettings:
     @property
     def base_url(self) -> str:
         return self.public_url.rstrip("/") or f"http://{self.gateway_host}:{self.gateway_port}"
+
+    @property
+    def rest_base_url(self) -> str:
+        return f"{self.base_url}/v1"
 
 
 def load_settings() -> McpSettings:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 
+from mcp.server.auth.provider import TokenVerifier
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -46,12 +47,14 @@ def _fail(exc: Exception) -> ToolError:
 
 
 def build_server(settings: McpSettings | None = None,
-                 audit: AuditLog | None = None) -> MCPServer:
+                 audit: AuditLog | None = None,
+                 token_verifier: TokenVerifier | None = None) -> MCPServer:
     """Construct the vector MCP service.
 
-    Auth: when `MCP_AUTH_MODE=oauth` the gateway supplies the verifier and the
-    service trusts the scopes on the verified token. In `dev` mode a static
-    token is accepted so the service can be exercised without an OAuth round trip.
+    Auth: in `oauth` mode the gateway passes a verifier backed by its OAuth
+    store; in `dev` mode the service verifies the shared `MCP_DEV_TOKEN` itself.
+    Either way the bearer token is checked on the way in, so a tool call always
+    has a caller whose scopes `ScopeGuardMiddleware` can enforce.
     """
     settings = settings or load_settings()
     audit = audit or AuditLog(settings.audit_database)
@@ -67,16 +70,18 @@ def build_server(settings: McpSettings | None = None,
             "chunk_id, document_id, text, title, url and page. Indexing is two steps: "
             "collection_ensure, then chunks_upsert with pre-computed vectors."),
         version=settings.service_version,
-        # In oauth mode the gateway verifies the bearer token and puts the caller
-        # into the ASGI scope before the request reaches this sub-app, so the
-        # service does not verify a second time. Dev mode stands alone with a
-        # static token so the service can be exercised without an OAuth round trip.
-        auth=None if oauth_mode else AuthSettings(
+        # Auth settings are always present, so the SDK installs its bearer
+        # middleware and puts the verified caller into the request scope. In
+        # oauth mode the gateway supplies a verifier backed by the OAuth store;
+        # omitting it here was a hole: the transport accepted any request and
+        # every tool call looked anonymous, including ones with a valid token.
+        auth=AuthSettings(
             issuer_url=settings.base_url,
             resource_server_url=f"{settings.base_url}/mcp/{SERVER_NAME}",
             validate_token_resource=False),
-        token_verifier=None if oauth_mode else StaticTokenVerifier(
-            settings.dev_token, settings.dev_scope_list),
+        token_verifier=(token_verifier if oauth_mode
+                        else StaticTokenVerifier(settings.dev_token,
+                                                 settings.dev_scope_list)),
         middleware=[
             AuditMiddleware(SERVER_NAME, audit),
             ScopeGuardMiddleware(TOOL_SCOPES, SERVER_NAME, allow_anonymous=not oauth_mode),

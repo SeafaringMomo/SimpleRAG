@@ -56,15 +56,26 @@ class FakeService:
 
 
 def routes_of(app) -> set[str]:
-    """Mount paths, unwrapping the slash-rewriting middleware added around the app."""
-    inner = getattr(app, "app", app)
+    """Route paths, unwrapping the middleware layers added around the app.
+
+    `build_app` wraps the Starlette app in `_MountSlashMiddleware` (and, with
+    REST enabled, `_RestAuthMiddleware`), so the test has to walk down to the
+    object that actually owns `.routes`.
+    """
+    inner = app
+    while not hasattr(inner, "routes") and hasattr(inner, "app"):
+        inner = inner.app
     return {getattr(route, "path", "") for route in inner.routes}
 
 
 @pytest.fixture()
 def fake_services(monkeypatch):
-    monkeypatch.setattr("rag_mcp.vector.server.build_server", lambda settings: FakeService())
-    monkeypatch.setattr("rag_mcp.object.server.build_server", lambda settings: FakeService())
+    # Accept the optional verifier: in oauth mode the gateway passes the OAuth
+    # provider down to the services through it.
+    monkeypatch.setattr("rag_mcp.vector.server.build_server",
+                        lambda settings, token_verifier=None: FakeService())
+    monkeypatch.setattr("rag_mcp.object.server.build_server",
+                        lambda settings, token_verifier=None: FakeService())
 
 
 @pytest.fixture()
