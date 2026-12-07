@@ -71,7 +71,7 @@ simplerag/             the application package
   logging_config.py    logging
   core/                usage_store (SQLite ledger), model_registry, settings_store, object_store
   parsing/             document_parser (unified document schema), mineru_client
-  services/            embedding (chunking/vectors), documents, conversions, chat
+  services/            embedding, documents, conversions, chat, lightrag_bridge / lightrag_engine / lightrag_ingest
   clients/             outbound adapters (later switched to the MCP gateway)
   api/                 app.py + routes/ split by domain
 rag_mcp/               MCP layer (separate package)
@@ -82,7 +82,42 @@ rag_mcp/               MCP layer (separate package)
 web/                   frontend static files
 scripts/               operational notebooks
 tests/
+LightRAG/              upstream LightRAG source (editable install; not part of this repo's code)
 ```
+
+## Retrieval engines: native / LightRAG
+
+Two indexes coexist; `engine` on a request selects one, and neither reads the other's data.
+
+| engine | indexing | storage |
+| --- | --- | --- |
+| `native` (default) | chunk → embed → workbench collection | Milvus `apptest_collection` |
+| `lightrag` | chunk → LLM entity/relation extraction → graph + vectors | LightRAG collections named per model, e.g. `chunks_bge_m3_1024d` |
+
+```bash
+# query
+curl -X POST localhost:8000/api/chat -H 'content-type: application/json' \
+  -d '{"message":"...","engine":"lightrag","lightrag_mode":"mix"}'
+# index configuration
+curl -X POST localhost:8000/api/lightrag/status
+```
+
+Both engines call the same `model_registry`, so model selection and token accounting are shared. LightRAG names its collections `<namespace>_<model>_<dim>d`, so it never touches the workbench's own collection.
+
+`lightrag` is an optional extra: without it the native engine works as before and selecting `lightrag` returns 503. Install with:
+
+```bash
+uv pip install 'lightrag-hku>=1.5.9,<2'   # or uv sync --extra lightrag
+```
+
+Settings (`.env`):
+
+| Variable | Meaning |
+| --- | --- |
+| `LIGHTRAG_VECTOR_STORAGE` | Empty uses LightRAG's default (nano-vectordb under `data/lightrag`); set `MilvusVectorDBStorage` to reuse the existing Milvus |
+| `LIGHTRAG_WORKSPACE` | Data isolation namespace |
+
+Note that LightRAG indexing costs far more than the native path: every chunk makes one or more LLM extraction calls, so it suits documents that benefit from graph retrieval rather than bulk loading.
 
 ## MCP layer (P2 complete)
 

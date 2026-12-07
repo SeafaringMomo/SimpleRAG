@@ -1,0 +1,166 @@
+"""Lifecycle tests for the LightRAG engine wrapper.
+
+LightRAG itself is stubbed: what is under test is the synchronous facade — the
+dedicated loop thread, idempotent start/stop, and the guard against driving it
+from its own loop.
+"""
+from __future__ import annotations
+
+import asyncio
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from simplerag.services import lightrag_engine
+
+
+class FakeRAG:
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.events: list[str] = []
+        self.loop_threads: set[int] = set()
+
+    async def initialize_storages(self):
+        self.events.append("init")
+        self.loop_threads.add(threading.get_ident())
+
+    async def finalize_storages(self):
+        self.events.append("finalize")
+
+    async def ainsert(self, content, *, ids=None, file_paths=None):
+        self.events.append("insert")
+        await asyncio.sleep(0)
+        return {"content": content, "ids": ids, "file_paths": file_paths}
+
+    async def aquery(self, question, param=None):
+        self.events.append("query")
+        await asyncio.sleep(0)
+        return f"answer to {question}"
+
+
+@pytest.fixture()
+def fake_lightrag(monkeypatch, tmp_path):
+    from lightrag import QueryParam
+
+    created: list[FakeRAG] = []
+
+    class FakeLightRAG:
+        def __init__(self, **kwargs):
+            self._rag = FakeRAG(**kwargs)
+            created.append(self._rag)
+            self.__dict__.update(_rag=self._rag)
+
+        def __getattr__(self, name):
+            return getattr(self._rag, name)
+
+    monkeypatch.setattr("lightrag.LightRAG", FakeLightRAG, raising=False)
+    monkeypatch.setattr(lightrag_engine, "build_binding", lambda: _binding())
+    return created, FakeLightRAG, QueryParam
+
+
+def _binding():
+    return SimpleNamespace(llm_model_func=lambda *a, **k: "x",
+                           embedding_func=object(), chat_model="chat-x",
+                           embedding_model="embed-x", embedding_dim=8)
+
+
+def test_start_is_idempotent_and_stop_finalizes(fake_lightrag, tmp_path) -> None:
+    created, _, _ = fake_lightrag
+    engine = lightrag_engine.LightRAGEngine(working_dir=tmp_path)
+    engine.start()
+    engine.start()
+    assert len(created) == 1
+    assert created[0].events == ["init"]
+    engine.stop()
+    assert created[0].events == ["init", "finalize"]
+
+
+def test_calls_run_on_the_dedicated_loop_not_the_caller(fake_lightrag, tmp_path) -> None:
+    created, _, _ = fake_lightrag
+    engine = lightrag_engine.LightRAGEngine(working_dir=tmp_path)
+    try:
+        result = engine.insert("doc", ids=["d1"], file_paths=["a.txt"])
+        assert result["ids"] == ["d1"]
+        init_thread = next(iter(created[0].loop_threads))
+        assert init_thread != threading.get_ident()
+        assert engine.query("q?") == "answer to q?"
+        assert created[0].events == ["init", "insert", "query"]
+    finally:
+        engine.stop()
+
+
+def test_query_disables_rerank_by_default(fake_lightrag, tmp_path, monkeypatch) -> None:
+    """The workbench configures no rerank model, so the default must be off."""
+    seen: list[object] = []
+    _, FakeLightRAG, _ = fake_lightrag
+
+    original_aquery = FakeRAG.aquery
+
+    async def capture(self, question, param=None):
+        seen.append(param)
+        return await original_aquery(self, question, param)
+
+    monkeypatch.setattr(FakeRAG, "aquery", capture)
+    engine = lightrag_engine.LightRAGEngine(working_dir=tmp_path)
+    try:
+        engine.query("q?")
+    finally:
+        engine.stop()
+    assert seen and seen[0].enable_rerank is False
+
+
+def test_storage_choice_is_forwarded_to_lightrag(fake_lightrag, tmp_path) -> None:
+    created, _, _ = fake_lightrag
+    engine = lightrag_engine.LightRAGEngine(
+        working_dir=tmp_path, vector_storage="MilvusVectorDBStorage",
+        vector_storage_kwargs={"cosine_better_than_threshold": 0.3})
+    try:
+        engine.start()
+        kwargs = created[0].kwargs
+        assert kwargs["vector_storage"] == "MilvusVectorDBStorage"
+        assert kwargs["vector_db_storage_cls_kwargs"] == {"cosine_better_than_threshold": 0.3}
+    finally:
+        engine.stop()
+
+
+def test_driving_from_the_loop_thread_is_refused(fake_lightrag, tmp_path) -> None:
+    """Re-entering would deadlock on future.result(); fail fast instead."""
+    engine = lightrag_engine.LightRAGEngine(working_dir=tmp_path)
+    try:
+        engine.start()
+        loop, thread = engine._loop, engine._thread
+        assert loop is not None and thread is not None
+
+        done = threading.Event()
+        errors: list[BaseException] = []
+
+        def drive_from_loop() -> None:
+            try:
+                engine.query("q?")
+            except BaseException as exc:  # noqa: BLE001 - the point is to capture it
+                errors.append(exc)
+            finally:
+                done.set()
+
+        loop.call_soon_threadsafe(drive_from_loop)
+        assert done.wait(timeout=5), "the loop never ran the submitted call"
+        assert errors and isinstance(errors[0], RuntimeError)
+        assert "own loop thread" in str(errors[0])
+    finally:
+        # The engine owns the loop thread's shutdown; do not join it here.
+        engine.stop()
+
+
+def test_status_reports_configuration(fake_lightrag, tmp_path) -> None:
+    engine = lightrag_engine.LightRAGEngine(working_dir=tmp_path, workspace="ws1")
+    try:
+        engine.start()
+        status = engine.status()
+        assert status["started"] is True
+        assert status["embedding_dim"] == 8
+        assert status["workspace"] == "ws1"
+        assert status["vector_storage"] == "default"
+    finally:
+        engine.stop()

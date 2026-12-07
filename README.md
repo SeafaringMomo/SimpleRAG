@@ -71,7 +71,7 @@ simplerag/             应用包
   logging_config.py    日志
   core/                usage_store（SQLite 账本）、model_registry、settings_store、object_store
   parsing/             document_parser（统一文档 schema）、mineru_client
-  services/            embedding（切分/向量）、documents、conversions、chat
+  services/            embedding、documents、conversions、chat、lightrag_bridge / lightrag_engine / lightrag_ingest
   clients/             出站适配层（后续切到 MCP gateway）
   api/                 app.py + routes/ 按域拆分
 rag_mcp/               MCP 层（独立包）
@@ -82,7 +82,42 @@ rag_mcp/               MCP 层（独立包）
 web/                   前端静态文件
 scripts/               运维 notebook
 tests/
+LightRAG/              上游 LightRAG 源码（可编辑安装；不属于本仓库代码）
 ```
+
+## 检索引擎：原生 / LightRAG
+
+两套索引并存，查询时用 `engine` 选择，互不影响：
+
+| engine | 索引方式 | 存储 |
+| --- | --- | --- |
+| `native`（默认） | 切分 → embedding → 写入工作台 collection | Milvus `apptest_collection` |
+| `lightrag` | 切分 → LLM 抽取实体/关系 → 图谱 + 向量 | LightRAG 按模型命名的 collection，如 `chunks_bge_m3_1024d` |
+
+```bash
+# 查询
+curl -X POST localhost:8000/api/chat -H 'content-type: application/json' \
+  -d '{"message":"...","engine":"lightrag","lightrag_mode":"mix"}'
+# 索引配置
+curl -X POST localhost:8000/api/lightrag/status
+```
+
+LLM 与 embedding 都走工作台的 `model_registry`，因此模型选择与 Token 记账对两套引擎统一。LightRAG 按 `<namespace>_<model>_<dim>d` 命名 collection，不会读写工作台自己的 collection。
+
+`lightrag` 是可选依赖：未安装时原生引擎照常工作，选择 `lightrag` 会返回 503。安装：
+
+```bash
+uv pip install 'lightrag-hku>=1.5.9,<2'   # 或 uv sync --extra lightrag
+```
+
+配置项（`.env`）：
+
+| 变量 | 说明 |
+| --- | --- |
+| `LIGHTRAG_VECTOR_STORAGE` | 留空用 LightRAG 默认（nano-vectordb，文件在 `data/lightrag`）；设为 `MilvusVectorDBStorage` 复用现有 Milvus |
+| `LIGHTRAG_WORKSPACE` | 数据隔离命名空间 |
+
+注意 LightRAG 入库成本远高于原生路径：每个 chunk 都要调用 LLM 做抽取，适合对图谱检索有收益的文档，不适合批量灌数据。
 
 ## MCP 层（P2 已完成）
 

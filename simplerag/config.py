@@ -70,6 +70,13 @@ class Settings:
     chunk_size: int = int(os.getenv("CHUNK_SIZE", "900"))
     chunk_overlap: int = int(os.getenv("CHUNK_OVERLAP", "120"))
     health_cache_seconds: int = int(os.getenv("HEALTH_CACHE_SECONDS", "60"))
+    # ------------------------------------------------------------- LightRAG
+    # Empty leaves LightRAG on its own default (nano-vectordb, files under
+    # data/lightrag). Set to MilvusVectorDBStorage to reuse the Milvus server;
+    # LightRAG suffixes its collections by embedding model, so it never touches
+    # the workbench's own chunk collection.
+    lightrag_vector_storage: str = os.getenv("LIGHTRAG_VECTOR_STORAGE", "")
+    lightrag_workspace: str = os.getenv("LIGHTRAG_WORKSPACE", "")
     # ------------------------------------------------------------- MinerU
     mineru_url: str = os.getenv("MINERU_URL", "")
     mineru_backend: str = os.getenv("MINERU_BACKEND", "pipeline")
@@ -105,9 +112,30 @@ class Settings:
                 if len(bits) >= 2:
                     models.append(ModelConfig(bits[0], bits[1], bits[2] if len(bits) > 2 else "chat"))
             if models:
-                return models
+                # The default models are the ones requests fall back to, so they
+                # must be selectable even when MODELS lists only alternatives;
+                # a mismatch here surfaces as a 422 on every chat request.
+                return _with_defaults(models, self.chat_model, self.embedding_model)
         #使用默认值    
         return [ModelConfig(self.chat_model, "deepseek", "chat"), ModelConfig(self.embedding_model, "bge", "embedding")]
+
+
+def _with_defaults(models: list[ModelConfig], chat_model: str,
+                   embedding_model: str) -> list[ModelConfig]:
+    """Ensure the configured defaults appear in the model list.
+
+    `MODELS` names what the picker offers; `CHAT_MODEL` / `EMBEDDING_MODEL` name
+    what an unqualified request uses. If a default is missing from `MODELS`, the
+    selectors reject the very model the app would otherwise use, so it is added
+    back with its category inferred from the defaults it matches.
+    """
+    names = {model.name for model in models}
+    result = list(models)
+    if chat_model and chat_model not in names:
+        result.insert(0, ModelConfig(chat_model, "deepseek", "chat"))
+    if embedding_model and embedding_model not in names:
+        result.append(ModelConfig(embedding_model, "bge", "embedding"))
+    return result
 
 
 settings = Settings()

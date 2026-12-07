@@ -33,6 +33,12 @@ dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",
 ]
+# Graph-augmented retrieval. Optional: the workbench runs without it using the
+# native chunk store, and `LightRAGEngine` raises `LightRAGUnavailable` if the
+# package is absent while the engine is selected.
+lightrag = [
+    "lightrag-hku>=1.5.9,<2",
+]
 
 # Two top-level packages by design:
 #   simplerag  - the application (web API, services, parsing, clients)

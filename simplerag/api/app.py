@@ -32,6 +32,7 @@ from simplerag.services.documents import (build_conversion_zip, delete_document,
 from simplerag.services.conversions import (conversion_preview, delete_conversion,
                                                index_conversion, retry_conversion,
                                                run_conversion)
+from simplerag.services import lightrag_engine
 
 configure_logging()
 logger = logging.getLogger("rag-workbench")
@@ -66,6 +67,9 @@ async def lifespan(app: FastAPI):
     recover_stale_conversions()
     yield
     conversion_pool.shutdown(wait=False, cancel_futures=True)
+    # LightRAG holds storage connections on its own loop thread; close them so a
+    # reload does not leave file locks or gRPC channels behind.
+    lightrag_engine.shutdown_engine()
 
 
 def recover_stale_conversions() -> None:
@@ -122,6 +126,9 @@ class ChatRequest(BaseModel):
     chat_model: str | None = None
     embedding_model: str | None = None
     collection_name: str | None = None
+    # "native" uses the workbench chunk store; "lightrag" uses the graph index.
+    engine: str = Field(default="native", pattern="^(native|lightrag)$")
+    lightrag_mode: str = Field(default="mix", pattern="^(local|global|hybrid|naive|mix)$")
 
 
 class EmbedRequest(BaseModel):
@@ -590,6 +597,8 @@ async def remove_conversion(conversion_id: str):
 @app.post("/api/chat")
 async def chat(req: ChatRequest):
     try:
+        if req.engine == "lightrag":
+            return await _lightrag_chat(req)
         if req.use_rag:
             chat_model = req.chat_model or get_setting("chat_model", settings.chat_model)
             embedding_model = req.embedding_model or get_setting("embedding_model", settings.embedding_model)
@@ -613,6 +622,47 @@ async def chat(req: ChatRequest):
     except Exception as exc:
         logger.exception("Chat failed")
         raise HTTPException(502, str(exc)) from exc
+
+
+async def _lightrag_chat(req: ChatRequest) -> dict:
+    """Answer through the LightRAG graph index.
+
+    LightRAG is synchronous from our side (it owns a loop thread), so the call
+    runs in a worker thread to keep the request loop free while extraction or a
+    long retrieval is in flight.
+    """
+    chat_model = req.chat_model or get_setting("chat_model", settings.chat_model)
+    embedding_model = req.embedding_model or get_setting("embedding_model", settings.embedding_model)
+    validate_model_selection(chat_model, embedding_model)
+    engine = lightrag_engine.get_engine()
+    try:
+        result = await asyncio.wait_for(
+            asyncio.to_thread(engine.query, req.message, mode=req.lightrag_mode,
+                              top_k=min(max(req.top_k * 10, 20), 200),
+                              chunk_top_k=req.top_k),
+            timeout=300)
+    except lightrag_engine.LightRAGUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return {"model": chat_model, "embedding_model": embedding_model,
+            "engine": "lightrag", "mode": req.lightrag_mode,
+            "answer": str(result), "sources": []}
+
+
+@app.post("/api/lightrag/status")
+async def lightrag_status():
+    """Report the LightRAG index configuration without starting it."""
+    engine = lightrag_engine.get_engine()
+    try:
+        binding = engine.binding
+    except Exception as exc:
+        raise HTTPException(503, f"LightRAG is unavailable: {exc}") from exc
+    return {"started": engine._started, **{
+        "chat_model": binding.chat_model,
+        "embedding_model": binding.embedding_model,
+        "embedding_dim": binding.embedding_dim,
+        "vector_storage": engine.vector_storage or "default",
+        "working_dir": str(engine.working_dir),
+    }}
 
 
 @app.post("/api/embed")

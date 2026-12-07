@@ -133,13 +133,30 @@ class VectorStore:
             raise VectorStoreError(f"collection {collection!r} does not exist")
         description = client.describe_collection(collection)
         fields = [f.get("name") for f in description.get("fields", [])]
-        try:
-            stats = client.get_collection_stats(collection)
-            count = int(stats.get("row_count", 0))
-        except Exception:
-            count = 0
         return {"name": collection, "dimension": self.dimension(client, collection),
-                "row_count": count, "loaded": True, "fields": fields}
+                "row_count": self.row_count(client, collection), "loaded": True,
+                "fields": fields}
+
+    def row_count(self, client: MilvusClient, collection: str) -> int:
+        """Rows visible right now.
+
+        `get_collection_stats()` only counts flushed data, so a freshly written
+        document reads as 0 rows until the next flush; an aggregate `count(*)`
+        query sees inserted-but-unflushed rows and is correct in both cases.
+        """
+        try:
+            rows = client.query(collection_name=collection, filter='',
+                                output_fields=["count(*)"], timeout=10)
+            if rows:
+                value = rows[0].get("count(*)", rows[0].get("count"))
+                if value is not None:
+                    return int(value)
+        except Exception as exc:
+            logger.debug("count(*) unavailable for %s (%s); falling back to stats", collection, exc)
+        try:
+            return int(client.get_collection_stats(collection).get("row_count", 0))
+        except Exception:
+            return 0
 
     def fields(self, client: MilvusClient, collection: str) -> list[str]:
         description = client.describe_collection(collection)
@@ -303,7 +320,10 @@ class VectorStore:
         uri = self.endpoints.milvus_uri()
         database = self.endpoints.milvus_database() or "default"
         try:
-            client = self.client(timeout=5, ensure_database=False)
+            # Same provisioning rule as a real call: a database named in `.env`
+            # that does not exist yet is created, so a fresh install reports
+            # "connected" rather than "database not found".
+            client = self.client(timeout=5)
             collections = sorted(client.list_collections())
             return {"status": "connected", "uri": uri, "database": database,
                     "collections": collections}
