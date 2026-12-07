@@ -48,6 +48,7 @@ packages = ["simplerag", "rag_mcp"]
 
 [project.scripts]
 simplerag = "simplerag.api.app:main"
+mcp-gateway = "rag_mcp.gateway.main:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
