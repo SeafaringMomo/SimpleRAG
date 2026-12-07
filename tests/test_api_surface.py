@@ -1,0 +1,93 @@
+"""The public HTTP surface, pinned.
+
+`app.py` is assembly-only; a router that is not included, or one included twice,
+is invisible in a diff of the module and silent at runtime. This snapshot makes
+the surface itself the thing under test.
+"""
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from simplerag.api.app import app
+
+
+def endpoint_list() -> list[tuple[str, str]]:
+    spec = TestClient(app).get("/openapi.json").json()["paths"]
+    return [(method.upper(), path) for path, operations in spec.items()
+            for method in operations]
+
+
+def endpoint_pairs() -> set[tuple[str, str]]:
+    return set(endpoint_list())
+
+
+def test_document_surface() -> None:
+    assert {
+        ("GET", "/api/documents"),
+        ("POST", "/api/documents"),
+        ("DELETE", "/api/documents/{doc_id}"),
+        ("POST", "/api/documents/{doc_id}/reindex"),
+        ("GET", "/api/ingest-tasks"),
+        ("GET", "/api/ingest-tasks/{task_id}"),
+    } <= endpoint_pairs()
+
+
+def test_conversion_surface() -> None:
+    assert {
+        ("GET", "/api/conversions"),
+        ("POST", "/api/conversions"),
+        ("GET", "/api/conversions/{conversion_id}"),
+        ("DELETE", "/api/conversions/{conversion_id}"),
+        ("GET", "/api/conversions/{conversion_id}/preview"),
+        ("POST", "/api/conversions/{conversion_id}/retry"),
+        ("POST", "/api/conversions/{conversion_id}/index"),
+        ("GET", "/api/conversions/{conversion_id}/download"),
+        ("POST", "/api/conversions/download"),
+    } <= endpoint_pairs()
+
+
+def test_chat_system_and_usage_surface() -> None:
+    assert {
+        ("POST", "/api/chat"),
+        ("POST", "/api/embed"),
+        ("POST", "/api/lightrag/status"),
+        ("GET", "/api/config"),
+        ("PUT", "/api/settings/models"),
+        ("GET", "/api/storage"),
+        ("PUT", "/api/storage"),
+        ("POST", "/api/storage/probe"),
+        ("POST", "/api/storage/reset"),
+        ("GET", "/api/health"),
+        ("POST", "/api/health/check"),
+        ("GET", "/api/usage"),
+        ("GET", "/api/logs/recent-errors"),
+        ("GET", "/"),
+    } <= endpoint_pairs()
+
+
+def test_no_route_is_registered_twice() -> None:
+    """Including the same router from two places would double-register it.
+
+    OpenAPI collapses a duplicate into one entry, so the check is that the
+    application itself does not hold two APIRoutes for one method+path.
+    """
+    from starlette.routing import Mount
+
+    from simplerag.api.app import app as application
+
+    seen: list[tuple[str, str]] = []
+
+    def collect(routes):
+        for route in routes:
+            if isinstance(route, Mount):
+                collect(getattr(route.app, "routes", []))
+                continue
+            for method in getattr(route, "methods", None) or ():
+                if method in {"HEAD", "OPTIONS"}:
+                    continue
+                seen.append((method, route.path))
+            collect(getattr(route, "routes", []))
+
+    collect(application.routes)
+    duplicates = {pair for pair in seen if seen.count(pair) > 1}
+    assert not duplicates, f"registered more than once: {sorted(duplicates)}"

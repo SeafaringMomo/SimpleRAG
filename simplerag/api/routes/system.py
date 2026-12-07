@@ -1,0 +1,134 @@
+"""Health, model configuration and storage-endpoint routes.
+
+These are the read-mostly endpoints a dashboard or the settings page polls; the
+storage ones double as the operator's way to repoint Milvus / MinIO at runtime.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from simplerag.api import runtime
+from simplerag.api.model_guard import validate_model_selection
+from simplerag.config import settings
+from simplerag.core.model_registry import registry
+from simplerag.core.usage_store import get_setting, set_settings
+
+router = APIRouter()
+
+
+class ModelSelection(BaseModel):
+    chat_model: str
+    embedding_model: str
+
+
+class StorageSettings(BaseModel):
+    milvus_host: str = Field(min_length=1, max_length=255)
+    milvus_port: int = Field(ge=1, le=65535)
+    minio_host: str = Field(min_length=1, max_length=255)
+    minio_port: int = Field(ge=1, le=65535)
+
+
+@router.get("/api/config")
+async def api_config():
+    models = [{"name": m.name, "category": m.category, "api_style": m.api_style}
+              for m in settings.models]
+    from simplerag.parsing import mineru_client
+    return {"chat_model": get_setting("chat_model", settings.chat_model),
+            "embedding_model": get_setting("embedding_model", settings.embedding_model),
+            "collection_name": settings.collection, "models": models,
+            "upload_max_mb": settings.max_upload_mb,
+            "mineru_configured": bool(settings.mineru_url),
+            "mineru_extensions": sorted(mineru_client.mineru_supported_extensions()),
+            "mineru_async": settings.mineru_async,
+            "conversion_workers": settings.conversion_workers}
+
+
+@router.put("/api/settings/models")
+async def save_model_selection(selection: ModelSelection):
+    validate_model_selection(selection.chat_model, selection.embedding_model)
+    set_settings({"chat_model": selection.chat_model,
+                  "embedding_model": selection.embedding_model})
+    runtime.logger.info("Model selection updated chat_model=%s embedding_model=%s",
+                        selection.chat_model, selection.embedding_model)
+    return {"chat_model": selection.chat_model, "embedding_model": selection.embedding_model}
+
+
+@router.get("/api/storage")
+async def storage_settings():
+    """Current MinIO/Milvus endpoints (runtime overrides + .env defaults)."""
+    from simplerag.core import settings_store as storage
+    return {**storage.current(), "version": runtime.APP_VERSION}
+
+
+@router.put("/api/storage")
+async def save_storage_settings(req: StorageSettings):
+    """Persist new endpoints to app_settings; .env itself is never modified."""
+    from simplerag.core import settings_store as storage
+    return storage.save(req.milvus_host, req.milvus_port, req.minio_host, req.minio_port)
+
+
+@router.post("/api/storage/probe")
+async def probe_storage():
+    """Connect to both services and create the bucket/database when missing."""
+    from simplerag.core import settings_store as storage
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(storage.probe), timeout=25)
+    except asyncio.TimeoutError:
+        raise HTTPException(504, "Storage probe timed out; check the host/port") from None
+
+
+@router.post("/api/storage/reset")
+async def reset_storage_settings():
+    """Drop runtime overrides so the .env endpoints are used again."""
+    from simplerag.core import settings_store as storage
+    from simplerag.core.usage_store import delete_settings
+    delete_settings([storage.MILVUS_HOST_KEY, storage.MILVUS_PORT_KEY,
+                     storage.MINIO_HOST_KEY, storage.MINIO_PORT_KEY])
+    return storage.current()
+
+
+@router.get("/api/health")
+async def health():
+    now = time.monotonic()
+    if (runtime.health_cache["value"] is not None
+            and now - runtime.health_cache["time"] < settings.health_cache_seconds):
+        return runtime.health_cache["value"]
+    with runtime.health_lock:
+        now = time.monotonic()
+        if (runtime.health_cache["value"] is not None
+                and now - runtime.health_cache["time"] < settings.health_cache_seconds):
+            return runtime.health_cache["value"]
+        value = {"models": registry.health(), "services": await service_health()}
+        runtime.health_cache.update(time=now, value=value)
+        return value
+
+
+@router.post("/api/health/check")
+async def check_health():
+    return await health()
+
+
+async def service_health():
+    services = []
+    try:
+        from simplerag.core import settings_store as storage
+        result = await asyncio.wait_for(asyncio.to_thread(storage.probe), timeout=25)
+        services.extend([
+            {"name": "Milvus", "status": "connected" if result["milvus"]["status"] == "connected" else "error",
+             "error": result["milvus"].get("error")},
+            {"name": "MinIO", "status": "connected" if result["minio"]["status"] == "connected" else "error",
+             "error": result["minio"].get("error")},
+        ])
+    except Exception as exc:
+        services.extend([{"name": "Milvus", "status": "error", "error": str(exc)[:300]},
+                         {"name": "MinIO", "status": "error", "error": str(exc)[:300]}])
+    try:
+        from simplerag.parsing import mineru_client
+        services.append(mineru_client.health())
+    except Exception as exc:
+        services.append({"name": "MinerU", "status": "error", "error": str(exc)[:300]})
+    return services
