@@ -194,3 +194,29 @@ def test_consent_deny_redirects_with_access_denied(provider) -> None:
                            data={"request_id": request_id, "decision": "deny"})
     assert response.status_code == 303
     assert "error=access_denied" in response.headers["location"]
+
+
+def test_module_entry_starts_the_server(monkeypatch) -> None:
+    """`python -m rag_mcp.gateway.main` must serve, not exit silently.
+
+    Without a `__main__` guard the module imports, exits 0 and starts nothing,
+    which a deploy script reads as success.
+    """
+    import runpy
+    import uvicorn
+
+    started = {}
+
+    def fake_run(app, host, port, **kwargs):
+        started.update(started=True, host=host, port=port)
+        raise SystemExit(0)          # stop before binding a socket
+
+    monkeypatch.setattr(uvicorn, "run", fake_run)
+    monkeypatch.setattr(gateway_main, "load_settings",
+                        lambda: settings_for(Path("/tmp")))
+    monkeypatch.setattr(gateway_main, "build_app", lambda settings: object())
+
+    with pytest.raises(SystemExit):
+        runpy.run_module("rag_mcp.gateway.main", run_name="__main__")
+
+    assert started["started"] is True

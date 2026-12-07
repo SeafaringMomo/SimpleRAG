@@ -182,3 +182,9 @@ def main() -> None:
     settings = load_settings()
     app = build_app(settings)
     uvicorn.run(app, host=settings.gateway_host, port=settings.gateway_port)
+
+
+if __name__ == "__main__":
+    # Without this the documented `python -m rag_mcp.gateway.main` exits 0 and
+    # serves nothing, which reads as a silent success in a deploy script.
+    main()
