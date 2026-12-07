@@ -14,6 +14,11 @@ venv/
 # Local runtime data (SQLite ledger, uploaded temp files, logs)
 data/
 logs/
+
+# Upstream LightRAG checkout, used as an editable install (`uv pip install -e LightRAG`)
+# and declared as the optional `lightrag` extra. It is not part of this repo's code:
+# a 33 MB third-party tree whose own history lives upstream.
+LightRAG/
 *.sqlite3
 *.log
 
