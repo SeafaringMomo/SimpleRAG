@@ -1,6 +1,6 @@
 # SimpleRAG — 模型与 RAG 工作台
 
-面向单用户的 FastAPI Web 原型：OpenAI 兼容模型连通检查与聊天、BGE 向量调用、MinerU/MarkItDown 文档解析与批量转换、Milvus 向量检索、MinIO 原件存储、SQLite Token 用量账本。
+面向单用户的 FastAPI Web 原型：OpenAI 兼容模型连通检查与聊天、BGE 向量调用、MinerU/MarkItDown 文档解析与批量转换、**LightRAG 图谱增强检索**、Milvus 向量检索、MinIO 原件存储、SQLite Token 用量账本。
 
 > 当前为测试阶段版本：`v0.1.0`。English documentation: [README.en.md](README.en.md)
 
@@ -11,7 +11,7 @@
 | 总览 | 选择并保存默认 chat / embedding 模型；模型与 Milvus / MinIO / MinerU 连通状态；用量统计 |
 | 知识库 | 上传文档 → 保存原件 → 切分 → embedding → 写 Milvus，六阶段进度可见；可重建索引、删除文档 |
 | 文档转换 | MinerU 批量转换，产出统一 JSON（`schema: rag.document`）+ Markdown；转换后可「继续切分入库」或「下载 ZIP」 |
-| 问答 | 可选启用 RAG 检索增强，回答标注来源 |
+| 问答 | 可选启用 RAG 检索增强，回答标注来源；可在 `native`（原生向量检索）与 `lightrag`（LightRAG 图谱增强检索）两个引擎间切换 |
 | Token 用量 | 按模型统计调用次数与 Token，最近调用明细 |
 | 存储设置 | 在线修改 MinIO / Milvus 的 IP 与端口，一键跳转各自管理界面 |
 

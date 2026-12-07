@@ -1,6 +1,6 @@
 # SimpleRAG — Model & RAG Workbench
 
-A single-user FastAPI web prototype: OpenAI-compatible model health checks and chat, BGE embeddings, MinerU/MarkItDown document parsing and batch conversion, Milvus vector search, MinIO object storage, and a SQLite token usage ledger.
+A single-user FastAPI web prototype: OpenAI-compatible model health checks and chat, BGE embeddings, MinerU/MarkItDown document parsing and batch conversion, **LightRAG graph-augmented retrieval**, Milvus vector search, MinIO object storage, and a SQLite token usage ledger.
 
 > Current testing-stage version: `v0.1.0`. Chinese documentation: [README.md](README.md).
 
@@ -11,7 +11,7 @@ A single-user FastAPI web prototype: OpenAI-compatible model health checks and c
 | Overview | Pick and save the default chat / embedding models; health of models and Milvus / MinIO / MinerU; usage stats |
 | Knowledge Base | Upload → store original → split → embed → write to Milvus, with six visible stages; re-index and delete documents |
 | Conversion | MinerU batch conversion into a unified JSON (`schema: rag.document`) plus Markdown; afterwards choose "continue to chunk & index" or "download ZIP" |
-| Chat | Optionally enable RAG retrieval; answers cite their sources |
+| Chat | Optionally enable RAG retrieval; answers cite their sources. Switch between the `native` (vector search) and `lightrag` (LightRAG graph-augmented) engines |
 | Token Usage | Per-model call counts and tokens, plus a recent-call table |
 | Storage Settings | Edit the MinIO / Milvus host and port at runtime, and jump to each service's management console |
 
