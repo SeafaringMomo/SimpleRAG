@@ -82,3 +82,6 @@ def shutdown() -> None:
     # LightRAG holds storage connections on its own loop thread; close them so a
     # reload does not leave file locks or gRPC channels behind.
     lightrag_engine.shutdown_engine()
+    # The MCP clients keep one long-lived session per service on their own loops.
+    from simplerag.clients import gateway
+    gateway.close_all()

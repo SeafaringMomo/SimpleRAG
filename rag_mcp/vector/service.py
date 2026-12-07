@@ -146,7 +146,8 @@ class VectorStore:
         """
         try:
             rows = client.query(collection_name=collection, filter='',
-                                output_fields=["count(*)"], timeout=10)
+                                output_fields=["count(*)"], timeout=10,
+                                consistency_level="Strong")
             if rows:
                 value = rows[0].get("count(*)", rows[0].get("count"))
                 if value is not None:
@@ -281,10 +282,16 @@ class VectorStore:
             return []
         present = set(self.fields(client, collection))
         output_fields = [f for f in SEARCH_OUTPUT_FIELDS if f in present]
+        # Strong consistency: each tool call opens its own Milvus connection, and
+        # a Bounded read from a fresh connection uses a timestamp taken before the
+        # previous call's unflushed write, so a chunk written a moment ago would be
+        # invisible. Within one process this is cheap; it is the price of making
+        # write-then-search work across separate gateway requests.
         results = client.search(
             collection_name=collection, data=[list(v) for v in query_vectors],
             limit=top_k, output_fields=output_fields, filter=filter or "",
-            search_params={"metric_type": "COSINE", "params": {}})
+            search_params={"metric_type": "COSINE", "params": {}},
+            consistency_level="Strong")
         chunks: list[dict] = []
         for hits in results:
             for hit in hits:

@@ -145,6 +145,18 @@ LightRAG 自己读取的键（`config.py` 不读）另有一组，键名与本�
 
 `rag_mcp` 是独立于应用包的一层，把 Milvus 与 MinIO 的能力封装成 MCP 工具。应用通过 gateway 走 HTTP 调用，存储的读写不再直连 SDK。
 
+启动与切换：
+
+```bash
+mcp-gateway                       # 或 .venv/bin/python -m rag_mcp.gateway.main
+MCP_STORAGE_MODE=gateway          # 应用经 MCP 服务读写存储（默认）
+MCP_STORAGE_MODE=direct           # 回退到直连 Milvus / MinIO SDK
+```
+
+网关默认 `127.0.0.1:8765`，挂载 `/mcp/vector` 与 `/mcp/object`，另有 `/healthz` 与 `/metrics`。`MCP_AUTH_MODE=dev` 使用 `MCP_DEV_TOKEN`；`oauth` 走授权码 + PKCE，并在本地确认页输入 `MCP_ADMIN_PASSWORD`。网关只允许绑定回环地址——它承载 bearer token 和未加密的确认表单。
+
+应用侧实现在 `simplerag/clients/`：`gateway.py` 负责会话、鉴权与错误分类，`vector_store.py` / `object_store.py` 提供与原有调用等价的动词。向量以 base64 float32 传输；对象超过内联上限时自动改为预签名直传/直取。
+
 ```
 rag_mcp/
   sdk/      共享 SDK：鉴权中间件、审计、Schema 校验、metrics

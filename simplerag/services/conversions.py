@@ -26,7 +26,7 @@ from simplerag.core.usage_store import (
     get_conversion,
     update_conversion,
 )
-from simplerag.core.object_store import client as minio_client, ensure_bucket
+from simplerag.core.object_store import ensure_bucket
 
 logger = logging.getLogger(__name__)
 
@@ -109,16 +109,11 @@ def retry_conversion(conversion_id: str, *, already_claimed: bool = False) -> di
                                                     message="重新解析中"):
         raise ValueError("Conversion is already running")
     key = conversion.get("object_key") or original_object_key(conversion_id, conversion["filename"])
-    from simplerag.core.object_store import client as minio_client
+    from simplerag.core import object_store
     os.makedirs(settings.upload_dir, exist_ok=True)
     suffix = os.path.splitext(conversion["filename"])[1]
     temp_path = os.path.join(settings.upload_dir, f"retry-{conversion_id}{suffix}")
-    response = minio_client().get_object(settings.minio_bucket, key)
-    try:
-        payload = response.read()
-    finally:
-        response.close()
-        response.release_conn()
+    payload = object_store.get_bytes(key)
     try:
         with open(temp_path, "wb") as handle:
             handle.write(payload)
@@ -235,13 +230,13 @@ def delete_conversion(conversion_id: str) -> None:
     conversion = get_conversion(conversion_id)
     if not conversion:
         raise KeyError(conversion_id)
-    store = minio_client()
+    from simplerag.core import object_store
     for key in (conversion.get("object_key"), conversion.get("json_key"),
                 conversion.get("md_key")):
         if not key:
             continue
         try:
-            store.remove_object(settings.minio_bucket, key)
+            object_store.remove_file(key)
         except Exception as exc:
             logger.warning("Conversion artifact removal failed key=%s error=%s", key, exc)
     from simplerag.core.usage_store import delete_conversion as _delete

@@ -81,28 +81,18 @@ def save_conversion_artifacts(doc_id: str, filename: str, document: dict) -> tup
 
 def put_file_bytes(payload: bytes, object_name: str, content_type: str) -> str:
     from simplerag.core import object_store
-    from io import BytesIO
-    store = object_store.ensure_bucket()
-    store.put_object(settings.minio_bucket, object_name, BytesIO(payload),
-                     length=len(payload), content_type=content_type)
-    return object_name
+    return object_store.put_bytes(payload, object_name, content_type)
 
 
 def load_conversion_json(conversion: dict) -> dict:
-    """Read a stored unified document JSON back from MinIO."""
-    from simplerag.core.object_store import client
-    response = client().get_object(settings.minio_bucket, conversion["json_key"])
-    try:
-        return json.loads(response.read().decode("utf-8"))
-    finally:
-        response.close()
-        response.release_conn()
+    """Read a stored unified document JSON back from object storage."""
+    from simplerag.core import object_store
+    return json.loads(object_store.get_bytes(conversion["json_key"]).decode("utf-8"))
 
 
 def build_conversion_zip(conversions: list[dict]) -> bytes:
     """Bundle stored Markdown/JSON (and extracted images) into one ZIP."""
-    from simplerag.core.object_store import client
-    store = client()
+    from simplerag.core import object_store
     buffer = io.BytesIO()
     used_names: set[str] = set()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -119,12 +109,8 @@ def build_conversion_zip(conversions: list[dict]) -> bytes:
                 if not key:
                     continue
                 try:
-                    response = store.get_object(settings.minio_bucket, key)
-                    try:
-                        archive.writestr(f"{folder}/{member}", response.read())
-                    finally:
-                        response.close()
-                        response.release_conn()
+                    archive.writestr(f"{folder}/{member}",
+                                     object_store.get_bytes(key))
                 except Exception as exc:
                     logger.warning("Conversion artifact missing key=%s error=%s", key, exc)
             # Images are embedded in the JSON as data URIs; export them as files too.
@@ -298,12 +284,13 @@ def reindex_document(doc_id: str, chunk_size: int, chunk_overlap: int) -> dict:
         row = db.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
     if not row:
         raise KeyError(doc_id)
-    # MinIO原件下载到临时文件后重新解析，保证原始文件始终作为事实来源。
-    from simplerag.core.object_store import client
+    # 原件下载到临时文件后重新解析，保证原始文件始终作为事实来源。
+    from simplerag.core import object_store
     os.makedirs(settings.upload_dir, exist_ok=True)
     temp_path = os.path.join(settings.upload_dir, f"reindex-{doc_id}-{os.path.basename(row['name'])}")
     try:
-        client().fget_object(settings.minio_bucket, row["object_key"], temp_path)
+        with open(temp_path, "wb") as handle:
+            handle.write(object_store.get_bytes(row["object_key"]))
         text = convert_document(temp_path, row["name"])
         chunks = split_text(text, chunk_size, chunk_overlap)
         if not chunks:

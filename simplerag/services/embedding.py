@@ -6,6 +6,7 @@ import re
 import logging
 from simplerag.config import settings
 from simplerag.core.model_registry import registry
+from simplerag.clients.vector_store import storage_mode
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +88,16 @@ def insert_chunks(doc_id: str, doc_name: str, chunks: list[str], replace: bool =
     dim = dims.pop()
     if settings.embedding_dimension and settings.embedding_dimension != dim:
         raise ValueError(f"Configured dimension {settings.embedding_dimension} differs from model dimension {dim}")
+    if storage_mode() == "gateway":
+        from simplerag.clients import vector_store
+        vector_store.upsert_chunks(collection_name, doc_id, chunks, vectors,
+                                   doc_name=doc_name, replace=replace,
+                                   embedding_model=embedding_model or "")
+        logger.info("Vectors persisted via MCP gateway collection=%s doc_id=%s "
+                    "rows=%d dimension=%d replace=%s",
+                    collection_name, doc_id, len(chunks), dim, replace)
+        return len(chunks)
+
     from simplerag.core.settings_store import milvus_client
     client = milvus_client()
     ensure_collection(client, dim, collection_name)
@@ -106,6 +117,13 @@ def insert_chunks(doc_id: str, doc_name: str, chunks: list[str], replace: bool =
 
 
 def delete_document_vectors(doc_id: str, collection_name: str | None = None) -> None:
+    collection_name = collection_name or settings.collection
+    if storage_mode() == "gateway":
+        from simplerag.clients import vector_store
+        vector_store.delete_document(collection_name, doc_id)
+        logger.info("Vectors deleted via MCP gateway collection=%s doc_id=%s",
+                    collection_name, doc_id)
+        return
     from simplerag.core.settings_store import milvus_client
     client = milvus_client()
     collection_name = collection_name or settings.collection

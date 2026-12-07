@@ -145,6 +145,18 @@ Note that LightRAG indexing costs far more than the native path: every chunk mak
 
 `rag_mcp` is a package separate from the application. It exposes Milvus and MinIO as MCP tools; the app talks to them over HTTP through the gateway instead of calling the storage SDKs directly.
 
+Running it and choosing a backend:
+
+```bash
+mcp-gateway                       # or .venv/bin/python -m rag_mcp.gateway.main
+MCP_STORAGE_MODE=gateway          # the app reads and writes storage via the MCP services (default)
+MCP_STORAGE_MODE=direct           # fall back to the Milvus / MinIO SDKs
+```
+
+The gateway listens on `127.0.0.1:8765` by default, mounting `/mcp/vector` and `/mcp/object`, plus `/healthz` and `/metrics`. `MCP_AUTH_MODE=dev` accepts `MCP_DEV_TOKEN`; `oauth` runs authorization-code + PKCE with a local consent page gated by `MCP_ADMIN_PASSWORD`. It refuses to bind a non-loopback address — it carries bearer tokens and an unencrypted consent form.
+
+The application side lives in `simplerag/clients/`: `gateway.py` owns sessions, auth and error classification; `vector_store.py` / `object_store.py` expose the same verbs the code used before. Vectors travel as base64 float32, and objects above the inline limit switch to a presigned upload/download automatically.
+
 ```
 rag_mcp/
   sdk/      shared SDK: auth middleware, audit, schema validation, metrics

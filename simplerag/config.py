@@ -78,6 +78,11 @@ class Settings:
     lightrag_vector_storage: str = os.getenv("LIGHTRAG_VECTOR_STORAGE", "")
     lightrag_graph_storage: str = os.getenv("LIGHTRAG_GRAPH_STORAGE", "")
     lightrag_workspace: str = os.getenv("LIGHTRAG_WORKSPACE", "")
+    # ------------------------------------------------------- MCP storage
+    # `gateway` sends vector and object IO through the MCP services; `direct`
+    # keeps the Milvus / MinIO SDK path for a storage the gateway cannot reach.
+    mcp_storage_mode: str = os.getenv("MCP_STORAGE_MODE", "gateway")
+    mcp_gateway_url: str = os.getenv("MCP_GATEWAY_URL", "")
     # ------------------------------------------------------------- MinerU
     mineru_url: str = os.getenv("MINERU_URL", "")
     mineru_backend: str = os.getenv("MINERU_BACKEND", "pipeline")
