@@ -191,3 +191,69 @@ def test_status_reports_configuration(fake_lightrag, tmp_path) -> None:
         assert status["vector_storage"] == (settings.lightrag_vector_storage or "default")
     finally:
         engine.stop()
+
+
+# --------------------------------------------------------------------- graph
+def test_popular_labels_and_search_run_on_the_engine_loop(fake_lightrag, tmp_path,
+                                                          monkeypatch) -> None:
+    created, _, _ = fake_lightrag
+    storage = SimpleNamespace(
+        get_popular_labels=lambda limit: _coro(["A", "B"]),
+        search_labels=lambda query, limit: _coro(["A"]))
+    engine = lightrag_engine.LightRAGEngine(working_dir=tmp_path)
+    monkeypatch.setattr(FakeRAG, "chunk_entity_relation_graph", storage, raising=False)
+    try:
+        assert engine.popular_labels(5) == ["A", "B"]
+        assert engine.search_labels("A", 5) == ["A"]
+    finally:
+        engine.stop()
+
+
+async def _coro(value):
+    return value
+
+
+def test_graph_returns_the_storage_result(fake_lightrag, tmp_path, monkeypatch) -> None:
+    sentinel = SimpleNamespace(nodes=[], edges=[], is_truncated=False)
+    seen: list[tuple] = []
+
+    async def get_knowledge_graph(self, node_label, max_depth=3, max_nodes=None):
+        seen.append((node_label, max_depth, max_nodes))
+        return sentinel
+
+    engine = lightrag_engine.LightRAGEngine(working_dir=tmp_path)
+    monkeypatch.setattr(FakeRAG, "get_knowledge_graph", get_knowledge_graph, raising=False)
+    try:
+        assert engine.graph("E", 2, 50) is sentinel
+    finally:
+        engine.stop()
+    assert seen == [("E", 2, 50)]
+
+
+def test_answer_with_sources_maps_chunks_and_entities(fake_lightrag, tmp_path,
+                                                      monkeypatch) -> None:
+    payload = {
+        "status": "success",
+        "data": {
+            "chunks": [{"content": "body", "file_path": "a.txt", "chunk_id": "c1",
+                        "reference_id": "1"}],
+            "references": [{"reference_id": "1", "file_path": "a.txt"}],
+            "entities": [{"entity_name": "E", "entity_type": "ORG",
+                          "description": "d", "file_path": "a.txt"}],
+        },
+        "llm_response": {"content": "the answer", "is_streaming": False},
+    }
+
+    async def aquery_llm(self, question, param=None, system_prompt=None, progress_callback=None):
+        return payload
+
+    engine = lightrag_engine.LightRAGEngine(working_dir=tmp_path)
+    monkeypatch.setattr(FakeRAG, "aquery_llm", aquery_llm, raising=False)
+    try:
+        result = engine.answer_with_sources("q?", conversation_history=[{"role": "user", "content": "hi"}])
+    finally:
+        engine.stop()
+    assert result["answer"] == "the answer"
+    assert result["sources"] == [{"doc_name": "a.txt", "content": "body", "chunk_id": "c1",
+                                  "reference_id": "1", "score": None}]
+    assert result["entities"][0]["name"] == "E"

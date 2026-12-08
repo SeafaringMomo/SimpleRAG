@@ -1,0 +1,73 @@
+"""Static UI checks that a browser would otherwise be the first to catch.
+
+The frontend has no build step, so a typo in an import specifier or a stylesheet
+link is only found when a page fails to load. These tests walk the shipped
+files: every ES module import resolves, every `<link rel="stylesheet">` exists,
+and every module registers the view its section declares.
+"""
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from fastapi.testclient import TestClient
+
+from simplerag.api.app import app
+from simplerag.paths import WEB_DIR
+
+IMPORT_RE = re.compile(r"""\bimport\s+(?:[^'"]*?\bfrom\s*)?['"](\.[^'"]+)['"]""")
+MODULE_ENTRY_RE = re.compile(r"window\.Workbench\.register\(\s*['\"]([^'\"]+)['\"]")
+STYLESHEET_RE = re.compile(r"""<link[^>]+rel=["']stylesheet["'][^>]+href=["']([^"']+)["']""")
+
+
+def web_files() -> list:
+    return sorted(WEB_DIR.glob('*.js'))
+
+
+@pytest.mark.parametrize('path', web_files(), ids=lambda p: p.name)
+def test_every_module_import_resolves(path) -> None:
+    for specifier in IMPORT_RE.findall(path.read_text(encoding='utf-8')):
+        target = (path.parent / specifier).resolve()
+        assert target.is_file(), f'{path.name} imports missing {specifier}'
+
+
+def test_index_links_only_existing_stylesheets() -> None:
+    html = (WEB_DIR / 'index.html').read_text(encoding='utf-8')
+    for href in STYLESHEET_RE.findall(html):
+        name = href.rsplit('/', 1)[-1]
+        assert (WEB_DIR / name).is_file(), f'index.html links missing {href}'
+
+
+def test_every_section_with_a_module_is_registered() -> None:
+    """`app.js` imports a module per view; each must register that view name."""
+    html = (WEB_DIR / 'index.html').read_text(encoding='utf-8')
+    sections = set(re.findall(r'<section id="([^"]+)" class="view', html))
+    # The shell renders `overview` itself and `convert` is registered under the
+    # view name while its file is `conversions.js`, so the set is explicit.
+    expected = {'overview', 'documents', 'graph', 'convert', 'chat', 'usage', 'storage'}
+    assert sections <= expected, f'unexpected sections: {sections - expected}'
+    registered = set()
+    for path in web_files():
+        registered.update(MODULE_ENTRY_RE.findall(path.read_text(encoding='utf-8')))
+    # `app.js` is the one place that knows which file backs which view; the
+    # check reads that list rather than guessing from file names.
+    pairs = re.findall(r"\['([a-z]+)', '([a-z]+)'\]", (WEB_DIR / 'app.js').read_text(encoding='utf-8'))
+    expected_views = {view for view, _ in pairs}
+    assert expected_views == expected - {'overview'}, f'shell loads {expected_views}'
+    missing = expected_views - registered
+    assert not missing, f'views without a registering module: {sorted(missing)}'
+
+
+def test_the_shell_serves_the_module_entrypoint() -> None:
+    response = TestClient(app).get('/')
+    assert response.status_code == 200
+    assert 'web/app.js' in response.text
+
+
+def test_config_reports_the_app_version_for_the_header() -> None:
+    """/api/config feeds the header's version badge; without the key it shows '—'."""
+    from simplerag.api import runtime
+    response = TestClient(app).get('/api/config')
+    assert response.status_code == 200
+    assert response.json()['version'] == runtime.APP_VERSION

@@ -201,8 +201,13 @@ class LightRAGEngine:
 
     def document_status(self, doc_id: str) -> dict | None:
         """The LightRAG doc_status row for `doc_id`, if it exists."""
+        # Resolve the instance before submitting: accessing `self.rag` lazily
+        # inside the coroutine would start the engine from its own loop thread,
+        # which the `_run` guard refuses.
+        rag = self.rag
+
         async def fetch() -> dict | None:
-            return await self.rag.doc_status.get_by_id(doc_id)
+            return await rag.doc_status.get_by_id(doc_id)
         return self._run(fetch())
 
     def collection_names(self) -> dict[str, str]:
@@ -244,18 +249,98 @@ class LightRAGEngine:
 
     def query(self, question: str, *, mode: str = "mix", top_k: int = 60,
               chunk_top_k: int = 20, stream: bool = False,
-              enable_rerank: bool = False, **params: Any) -> Any:
+              enable_rerank: bool = False,
+              conversation_history: list[dict[str, str]] | None = None,
+              **params: Any) -> Any:
         """Answer a question over the graph-augmented index.
 
         `enable_rerank` defaults to False here although LightRAG defaults it to
         True: the workbench configures no rerank model, so leaving it on would
         log a warning and pay a no-op pass on every query.
+        `conversation_history` is context for the answering LLM only — it is
+        never used for retrieval.
         """
         from lightrag import QueryParam
 
         param = QueryParam(mode=mode, top_k=top_k, chunk_top_k=chunk_top_k,
-                           stream=stream, enable_rerank=enable_rerank, **params)
+                           stream=stream, enable_rerank=enable_rerank,
+                           conversation_history=list(conversation_history or []),
+                           **params)
         return self._run(self.rag.aquery(question, param=param))
+
+    def answer_with_sources(self, question: str, *, mode: str = "mix",
+                            top_k: int = 60, chunk_top_k: int = 20,
+                            conversation_history: list[dict[str, str]] | None = None,
+                            **params: Any) -> dict:
+        """Answer plus the retrieved chunks and entities behind it.
+
+        Plain `aquery` returns only the answer text, which left the LightRAG
+        branch of chat with no sources to cite. `aquery_llm` returns the same
+        answer together with the structured retrieval result; the mapping below
+        keeps the workbench's `{answer, sources}` shape so both engines answer
+        the same way.
+        """
+        from lightrag import QueryParam
+
+        query_param = QueryParam(mode=mode, top_k=top_k, chunk_top_k=chunk_top_k,
+                                 stream=False, enable_rerank=False,
+                                 conversation_history=list(conversation_history or []),
+                                 **params)
+        result = self._run(self.rag.aquery_llm(question, param=query_param))
+        if not isinstance(result, dict):
+            # Older LightRAG builds return the text directly from this call.
+            return {"answer": str(result), "sources": [], "entities": []}
+        llm = result.get("llm_response") or {}
+        data = result.get("data") or {}
+        references = {str(ref.get("reference_id")): ref.get("file_path", "")
+                      for ref in data.get("references") or []}
+        sources = []
+        for chunk in data.get("chunks") or []:
+            reference_id = str(chunk.get("reference_id") or "")
+            sources.append({
+                "doc_name": chunk.get("file_path") or references.get(reference_id) or "",
+                "content": chunk.get("content", ""),
+                "chunk_id": chunk.get("chunk_id", ""),
+                "reference_id": reference_id,
+                "score": None,
+            })
+        entities = [{
+            "name": entity.get("entity_name", ""),
+            "type": entity.get("entity_type", ""),
+            "description": entity.get("description", ""),
+            "file_path": entity.get("file_path", ""),
+        } for entity in data.get("entities") or []]
+        return {"answer": llm.get("content") or "", "sources": sources,
+                "entities": entities, "status": result.get("status", "")}
+
+    # ----------------------------------------------------------------- graph
+    def _graph_storage(self) -> Any:
+        return self.rag.chunk_entity_relation_graph
+
+    def popular_labels(self, limit: int = 60) -> list[str]:
+        """Entity names ordered by degree (most connected first)."""
+        storage = self._graph_storage()
+
+        async def fetch() -> list[str]:
+            return await storage.get_popular_labels(limit)
+        return list(self._run(fetch()) or [])
+
+    def search_labels(self, query: str, limit: int = 30) -> list[str]:
+        storage = self._graph_storage()
+
+        async def fetch() -> list[str]:
+            return await storage.search_labels(query, limit)
+        return list(self._run(fetch()) or [])
+
+    def graph(self, label: str = "*", max_depth: int = 2,
+              max_nodes: int = 200) -> Any:
+        """A bounded subgraph around `label`, or the whole graph for `*`."""
+        rag = self.rag
+
+        async def fetch() -> Any:
+            return await rag.get_knowledge_graph(
+                node_label=label, max_depth=max_depth, max_nodes=max_nodes)
+        return self._run(fetch())
 
     def status(self) -> dict:
         return {

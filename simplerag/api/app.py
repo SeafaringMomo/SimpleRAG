@@ -17,7 +17,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from simplerag.api import runtime
-from simplerag.api.routes import chat, conversions, documents, system, usage
+from simplerag.api.routes import (chat, conversions, documents, graph, system,
+                                  usage)
 from simplerag.paths import WEB_DIR
 
 logger = logging.getLogger("rag-workbench")
@@ -61,6 +62,7 @@ async def home():
 app.include_router(system.router)
 app.include_router(chat.router)
 app.include_router(documents.router)
+app.include_router(graph.router)
 app.include_router(conversions.router)
 app.include_router(usage.router)
 

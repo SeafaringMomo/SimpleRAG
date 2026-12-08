@@ -62,6 +62,9 @@ def test_chat_system_and_usage_surface() -> None:
         ("POST", "/api/health/check"),
         ("GET", "/api/usage"),
         ("GET", "/api/logs/recent-errors"),
+        ("POST", "/api/graph/labels/popular"),
+        ("POST", "/api/graph/labels/search"),
+        ("POST", "/api/graph/subgraph"),
         ("GET", "/"),
     } <= endpoint_pairs()
 

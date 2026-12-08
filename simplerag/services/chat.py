@@ -62,7 +62,8 @@ def _retrieve_via_gateway(collection_name: str, vector: list[float],
 
 def answer(query: str, top_k: int = 5, temperature: float | None = None,
            max_tokens: int | None = None, chat_model: str | None = None,
-           embedding_model: str | None = None, collection_name: str | None = None) -> dict:
+           embedding_model: str | None = None, collection_name: str | None = None,
+           conversation_history: list[dict[str, str]] | None = None) -> dict:
     hits = retrieve(query, top_k, embedding_model, collection_name)
     if not hits:
         return {"answer": "知识库中还没有可用的相关内容，请先上传并处理文档。", "sources": []}
@@ -74,5 +75,6 @@ def answer(query: str, top_k: int = 5, temperature: float | None = None,
         options["max_tokens"] = max_tokens
     response = registry.chat(chat_model or settings.chat_model, [
         {"role": "system", "content": "你是知识库问答助手。优先依据提供的资料回答；资料不足时明确说明。回答中用[来源 N]标出依据。"},
+        *(conversation_history or []),
         {"role": "user", "content": f"参考资料：\n{context}\n\n问题：{query}"}], task="rag_chat", **options)
     return {"answer": response.choices[0].message.content or "", "sources": hits}

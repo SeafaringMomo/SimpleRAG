@@ -34,6 +34,9 @@ class ChatRequest(BaseModel):
     # "native" uses the workbench chunk store; "lightrag" uses the graph index.
     engine: str = Field(default="native", pattern="^(native|lightrag)$")
     lightrag_mode: str = Field(default="mix", pattern="^(local|global|hybrid|naive|mix)$")
+    # Completed question/answer turns. Only LightRAG forwards them to the
+    # answering LLM; the native branch builds its own single-turn prompt.
+    conversation_history: list[dict[str, str]] = Field(default_factory=list, max_length=40)
 
 
 class EmbedRequest(BaseModel):
@@ -43,14 +46,16 @@ class EmbedRequest(BaseModel):
 @router.post("/api/chat")
 async def chat(req: ChatRequest):
     try:
+        history = _clean_history(req.conversation_history)
         if req.engine == "lightrag":
-            return await _lightrag_chat(req)
+            return await _lightrag_chat(req, history)
         if req.use_rag:
             chat_model = req.chat_model or get_setting("chat_model", settings.chat_model)
             embedding_model = req.embedding_model or get_setting("embedding_model", settings.embedding_model)
             validate_model_selection(chat_model, embedding_model)
             result = answer(req.message, req.top_k, req.temperature, req.max_tokens,
-                            chat_model, embedding_model, req.collection_name or settings.collection)
+                            chat_model, embedding_model, req.collection_name or settings.collection,
+                            conversation_history=history)
             return {"model": chat_model, "embedding_model": embedding_model, **result}
         options = {}
         if req.temperature is not None:
@@ -61,7 +66,7 @@ async def chat(req: ChatRequest):
         if chat_model not in {m.name for m in settings.models
                               if m.category.lower() in {"deepseek", "chat", "llm"}}:
             raise HTTPException(422, "Selected chat model is not configured as a chat model")
-        result = registry.chat(chat_model, [{"role": "user", "content": req.message}],
+        result = registry.chat(chat_model, [*history, {"role": "user", "content": req.message}],
                                task="chat", **options)
         return {"model": chat_model, "answer": result.choices[0].message.content,
                 "usage": result.usage.model_dump() if result.usage else None, "sources": []}
@@ -72,12 +77,14 @@ async def chat(req: ChatRequest):
         raise HTTPException(502, str(exc)) from exc
 
 
-async def _lightrag_chat(req: ChatRequest) -> dict:
-    """Answer through the LightRAG graph index.
+async def _lightrag_chat(req: ChatRequest, history: list[dict[str, str]]) -> dict:
+    """Answer through the LightRAG graph index, with sources and entities.
 
     LightRAG is synchronous from our side (it owns a loop thread), so the call
     runs in a worker thread to keep the request loop free while extraction or a
-    long retrieval is in flight.
+    long retrieval is in flight. `answer_with_sources` is used rather than the
+    plain query so the response carries the same `sources` shape the native
+    engine returns.
     """
     chat_model = req.chat_model or get_setting("chat_model", settings.chat_model)
     embedding_model = req.embedding_model or get_setting("embedding_model", settings.embedding_model)
@@ -85,15 +92,35 @@ async def _lightrag_chat(req: ChatRequest) -> dict:
     engine = lightrag_engine.get_engine()
     try:
         result = await asyncio.wait_for(
-            asyncio.to_thread(engine.query, req.message, mode=req.lightrag_mode,
+            asyncio.to_thread(engine.answer_with_sources, req.message,
+                              mode=req.lightrag_mode,
                               top_k=min(max(req.top_k * 10, 20), 200),
-                              chunk_top_k=req.top_k),
+                              chunk_top_k=req.top_k,
+                              conversation_history=history),
             timeout=300)
     except lightrag_engine.LightRAGUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
     return {"model": chat_model, "embedding_model": embedding_model,
             "engine": "lightrag", "mode": req.lightrag_mode,
-            "answer": str(result), "sources": []}
+            "answer": result.get("answer", ""),
+            "sources": result.get("sources", []),
+            "entities": result.get("entities", [])}
+
+
+def _clean_history(history: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Keep only user/assistant turns with non-empty text.
+
+    The client already trims incomplete turns, but the API is public: a bad
+    role or an empty answer would be forwarded to the answering model as
+    context and could derail it, so it is filtered here as well.
+    """
+    cleaned = []
+    for message in history or []:
+        role = str(message.get("role", "")).strip().lower()
+        content = str(message.get("content", "")).strip()
+        if role in {"user", "assistant"} and content:
+            cleaned.append({"role": role, "content": content[:8000]})
+    return cleaned[-20:]
 
 
 @router.post("/api/lightrag/status")

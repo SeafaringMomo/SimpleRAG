@@ -44,6 +44,7 @@ async def api_config():
             "default_engine": settings.default_engine,
             "engines": engines.describe()["engines"],
             "models": models,
+            "version": runtime.APP_VERSION,
             "upload_max_mb": settings.max_upload_mb,
             "mineru_configured": bool(settings.mineru_url),
             "mineru_extensions": sorted(mineru_client.mineru_supported_extensions()),
