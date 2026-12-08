@@ -8,12 +8,13 @@
 
 | 页面 | 说明 |
 | --- | --- |
-| 总览 | 选择并保存默认 chat / embedding 模型；模型与 Milvus / MinIO / MinerU 连通状态；用量统计 |
-| 知识库 | 上传文档 → 保存原件 → 切分 → embedding → 写 Milvus，六阶段进度可见；可重建索引、删除文档 |
+| 总览 | 选择并保存默认 chat / embedding 模型；模型与 Milvus / MinIO / MinerU 连通状态；用量统计；两个引擎的切分方式与存储位置对照 |
+| 知识库 | 上传文档 → 保存原件 → 切分 → embedding → 写 Milvus，处理步骤可见；列表支持搜索、按状态/引擎筛选、排序、分页与多选删除；可重建索引 |
+| 知识图谱 | 浏览 LightRAG 从文档中抽取的实体关系图：按连接度列出实体、模糊搜索、点选实体展开子图；Canvas 力导向布局，支持缩放、拖拽、查看实体属性与关系 |
 | 文档转换 | MinerU 批量转换，产出统一 JSON（`schema: rag.document`）+ Markdown；转换后可「继续切分入库」或「下载 ZIP」 |
-| 问答 | 可选启用 RAG 检索增强，回答标注来源；可在 `native`（原生向量检索）与 `lightrag`（LightRAG 图谱增强检索）两个引擎间切换 |
-| Token 用量 | 按模型统计调用次数与 Token，最近调用明细 |
-| 存储设置 | 在线修改 MinIO / Milvus 的 IP 与端口，一键跳转各自管理界面 |
+| 问答 | Markdown 渲染、多轮对话（会话保存在浏览器本地）、来源与实体可折叠查看、可停止与重试；可在 `native`（原生向量检索）与 `lightrag`（LightRAG 图谱增强检索）两个引擎间切换，LightRAG 也会返回引用来源 |
+| Token 用量 | 按模型统计调用次数与 Token（含占比条形图）、任务构成、最近调用明细与筛选 |
+| 存储设置 | 在线修改 MinIO / Milvus 的 IP 与端口，一键跳转各自管理界面；同时展示两个引擎各自的 bucket |
 
 ## 服务拓扑：外部组件均为远程服务
 
@@ -93,7 +94,15 @@ rag_mcp/               MCP 层（独立包）
   vector/              Milvus MCP 服务
   object/              MinIO MCP 服务
   gateway/             API Gateway / MCP Router（OAuth 2.1）
-web/                   前端静态文件
+web/                   前端静态文件：无构建步骤的原生 ES 模块
+  app.js               壳层：标签页、主题、刷新、模块注册
+  core.js              共享工具：请求、转义、状态徽章、弹窗、提示
+  documents.js         知识库：上传、处理进度、筛选分页
+  graph.js             知识图谱：Canvas 力导向图
+  conversions.js       文档转换（MinerU）
+  chat.js              问答：Markdown、多轮会话、来源
+  usage.js             Token 用量
+  storage.js           存储设置
 scripts/               运维 notebook
 tests/
 LightRAG/              上游 LightRAG 源码（可编辑安装；不属于本仓库代码）
@@ -115,11 +124,16 @@ curl -X POST localhost:8000/api/documents \
 # 转换结果入库时选择引擎
 curl -X POST localhost:8000/api/conversions/<id>/index \
   -H 'content-type: application/json' -d '{"chunk_size":900,"chunk_overlap":120,"engine":"lightrag"}'
-# 查询
+# 查询（LightRAG 支持多轮上下文，返回 answer / sources / entities）
 curl -X POST localhost:8000/api/chat -H 'content-type: application/json' \
-  -d '{"message":"...","engine":"lightrag","lightrag_mode":"mix"}'
+  -d '{"message":"...","engine":"lightrag","lightrag_mode":"mix",
+       "conversation_history":[{"role":"user","content":"上一轮问题"},
+                               {"role":"assistant","content":"上一轮回答"}]}'
 # 两个引擎的存储位置
 curl localhost:8000/api/engines
+# 知识图谱（LightRAG 引擎的实体关系）
+curl -X POST 'localhost:8000/api/graph/labels/popular?limit=20'
+curl -X POST 'localhost:8000/api/graph/subgraph?label=*&max_depth=2&max_nodes=200'
 ```
 
 `chunk_size` / `chunk_overlap` 是**字符**数，只对原生切分生效；LightRAG 的切分按 token 计，
@@ -165,6 +179,26 @@ LightRAG 自己读取的键（`config.py` 不读）另有一组，键名与本�
 把文档标为 `error`（原件已保存，可重建），不会留下半套索引。
 
 注意 LightRAG 入库成本远高于原生路径：每个 chunk 都要调用 LLM 做抽取，适合对图谱检索有收益的文档，不适合批量灌数据。
+
+## WebUI
+
+前端是零依赖的原生 ES 模块，没有构建步骤，`/web` 直接托管源码。页面分工：
+
+| 页面 | 模块 | 关键交互 |
+| --- | --- | --- |
+| 总览 | `app.js` 壳层 | 模型选择、服务连通状态、两个引擎的存储对照、LightRAG 运行状态 |
+| 知识库 | `documents.js` | 拖拽上传、按引擎切换切分单位、处理步骤日志、搜索/筛选/排序/分页、多选删除、重建索引 |
+| 知识图谱 | `graph.js` | 实体按连接度排序、模糊搜索、点选展开子图；Canvas 力导向布局，缩放/拖拽/查看属性 |
+| 文档转换 | `conversions.js` | MinerU 批量转换、阶段进度、预览、继续入库、ZIP 下载 |
+| 问答 | `chat.js` | Markdown 渲染、多轮会话（`localStorage`）、来源与实体折叠、停止/重试 |
+| Token 用量 | `usage.js` | 按模型统计与占比条形图、任务构成、最近调用筛选 |
+| 存储设置 | `storage.js` | MinIO / Milvus 地址、连接检测、两个引擎的 bucket |
+
+模块共享 `core.js`（请求、转义、徽章、弹窗、提示）和 `style.css` 中的设计令牌；深色主题只需改写令牌块，页面通过 `<html data-theme>` 切换，偏好保存在浏览器本地。
+
+**新增页面**：在 `index.html` 加一个 `<section id="<view>" class="view">` 和一个挂载容器，在 `app.js` 的模块列表里登记（`view → 文件名`），模块内调用 `window.Workbench.register('<view>', { init })` 即可。`tests/test_web_ui.py` 会校验每个模块的 import 可解析、样式表存在、每个视图都有模块注册。
+
+**图谱数据来自 LightRAG 引擎**：原生引擎只写 chunk 向量，不产生实体关系图，所以知识图谱页只反映 `lightrag` 引擎入库的文档。
 
 ## MCP 层（P2 已完成）
 

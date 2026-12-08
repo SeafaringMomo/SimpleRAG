@@ -8,12 +8,13 @@ A single-user FastAPI web prototype: OpenAI-compatible model health checks and c
 
 | Page | Description |
 | --- | --- |
-| Overview | Pick and save the default chat / embedding models; health of models and Milvus / MinIO / MinerU; usage stats |
-| Knowledge Base | Upload → store original → split → embed → write to Milvus, with six visible stages; re-index and delete documents |
+| Overview | Pick and save the default chat / embedding models; health of models and Milvus / MinIO / MinerU; usage stats; a side-by-side map of what each engine stores where |
+| Knowledge Base | Upload → store original → split → embed → write to Milvus with visible stages; search, filter by status/engine, sort, paginate and bulk-delete the list; re-index a document |
+| Knowledge Graph | Browse the entity/relation graph LightRAG extracted: entities ranked by degree, fuzzy search, click to expand a subgraph; a canvas force layout with zoom, drag, and entity/relation properties |
 | Conversion | MinerU batch conversion into a unified JSON (`schema: rag.document`) plus Markdown; afterwards choose "continue to chunk & index" or "download ZIP" |
-| Chat | Optionally enable RAG retrieval; answers cite their sources. Switch between the `native` (vector search) and `lightrag` (LightRAG graph-augmented) engines |
-| Token Usage | Per-model call counts and tokens, plus a recent-call table |
-| Storage Settings | Edit the MinIO / Milvus host and port at runtime, and jump to each service's management console |
+| Chat | Markdown rendering, multi-turn conversations (sessions stored in the browser), collapsible sources and entities, stop and retry; switch between the `native` (vector search) and `lightrag` (LightRAG graph-augmented) engines — LightRAG answers cite their sources too |
+| Token Usage | Per-model call counts and tokens with a share bar chart, task mix, and a filterable recent-call table |
+| Storage Settings | Edit the MinIO / Milvus host and port at runtime, jump to each console, and see both engines' buckets |
 
 ## Topology: every external component is remote
 
@@ -93,7 +94,15 @@ rag_mcp/               MCP layer (separate package)
   vector/              Milvus MCP service
   object/              MinIO MCP service
   gateway/             API gateway / MCP router (OAuth 2.1)
-web/                   frontend static files
+web/                   frontend: native ES modules with no build step
+  app.js               shell: tabs, theme, refresh, module registry
+  core.js              shared helpers: fetch, escaping, badges, dialogs, toasts
+  documents.js         knowledge base: upload, ingest progress, filtering
+  graph.js             knowledge graph: canvas force layout
+  conversions.js       MinerU conversions
+  chat.js              chat: Markdown, multi-turn sessions, sources
+  usage.js             token usage
+  storage.js           storage settings
 scripts/               operational notebooks
 tests/
 LightRAG/              upstream LightRAG source (editable install; not part of this repo's code)
@@ -116,11 +125,16 @@ curl -X POST localhost:8000/api/documents \
 # choose it when indexing a conversion
 curl -X POST localhost:8000/api/conversions/<id>/index \
   -H 'content-type: application/json' -d '{"chunk_size":900,"chunk_overlap":120,"engine":"lightrag"}'
-# query
+# query (LightRAG accepts multi-turn context and returns answer / sources / entities)
 curl -X POST localhost:8000/api/chat -H 'content-type: application/json' \
-  -d '{"message":"...","engine":"lightrag","lightrag_mode":"mix"}'
+  -d '{"message":"...","engine":"lightrag","lightrag_mode":"mix",
+       "conversation_history":[{"role":"user","content":"previous question"},
+                               {"role":"assistant","content":"previous answer"}]}'
 # where each engine stores its data
 curl localhost:8000/api/engines
+# knowledge graph built by the LightRAG engine
+curl -X POST 'localhost:8000/api/graph/labels/popular?limit=20'
+curl -X POST 'localhost:8000/api/graph/subgraph?label=*&max_depth=2&max_nodes=200'
 ```
 
 `chunk_size` / `chunk_overlap` are **characters** and apply only to the native
@@ -175,6 +189,34 @@ marks the document `error` (the original is kept, so it can be rebuilt) instead
 of leaving a half-written index.
 
 Note that LightRAG indexing costs far more than the native path: every chunk makes one or more LLM extraction calls, so it suits documents that benefit from graph retrieval rather than bulk loading.
+
+## WebUI
+
+The frontend is dependency-free native ES modules with no build step; `/web`
+serves the sources directly. Pages:
+
+| Page | Module | Highlights |
+| --- | --- | --- |
+| Overview | `app.js` shell | model selection, service health, a side-by-side map of both engines' storage, LightRAG runtime status |
+| Knowledge Base | `documents.js` | drag-and-drop upload, per-engine chunk units, ingest step log, search/filter/sort/paginate, bulk delete, re-index |
+| Knowledge Graph | `graph.js` | entities by degree, fuzzy search, click to expand a subgraph; canvas force layout with zoom, drag and properties |
+| Conversion | `conversions.js` | MinerU batch conversion, stage progress, preview, continue-to-index, ZIP download |
+| Chat | `chat.js` | Markdown rendering, multi-turn sessions in `localStorage`, collapsible sources and entities, stop/retry |
+| Token Usage | `usage.js` | per-model stats with share bars, task mix, filterable recent calls |
+| Storage Settings | `storage.js` | MinIO / Milvus endpoints, connection probe, both engines' buckets |
+
+Modules share `core.js` (fetch, escaping, badges, dialogs, toasts) and the design
+tokens in `style.css`; dark mode only redefines the token block, switched through
+`<html data-theme>` and remembered in the browser.
+
+**Adding a page**: add a `<section id="<view>" class="view">` with a mount
+container to `index.html`, register the `view → file` pair in `app.js`, and call
+`window.Workbench.register('<view>', { init })` from the module.
+`tests/test_web_ui.py` checks that every module's imports resolve, every
+stylesheet exists, and every view has a registering module.
+
+**The graph comes from the LightRAG engine**: the native engine only writes chunk
+vectors, so the Knowledge Graph page reflects documents indexed with `lightrag`.
 
 ## MCP layer (P2 complete)
 

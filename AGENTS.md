@@ -28,7 +28,11 @@ rag_mcp/               the MCP layer, a separate top-level package
   vector/              Milvus MCP service (8 tools)
   object/              MinIO MCP service (10 tools)
   gateway/             MCP router + OAuth 2.1 authorization server
-web/                   frontend static files, mounted at /web
+web/                   frontend static files, mounted at /web (no build step)
+  app.js               shell: tabs, theme, refresh, module registry
+  core.js              shared helpers (fetch, escaping, badges, dialogs, toasts)
+  documents.js graph.js conversions.js chat.js usage.js storage.js   one module per page
+  style.css            design tokens + shared components; docs/graph/chat.css per page
 scripts/               operational notebooks
 tests/
 LightRAG/              upstream checkout, editable-installed, git-ignored (NOT repo code)
@@ -86,6 +90,15 @@ verified before the code is spent, so only a successful exchange calls
 `data/usage.sqlite3` and write SQLite of their own; the gateway keeps its OAuth
 tokens in `data/mcp_oauth.sqlite3` and its audit trail in
 `data/mcp_audit.sqlite3`.
+
+**The WebUI is plain ES modules, one file per page.** `web/app.js` is the shell
+(tabs, theme, refresh) and imports each feature module; a module never imports
+another module, only `web/core.js`, and registers itself with
+`window.Workbench.register('<view>', {init})`. Every page renders into its own
+section, so modules can be changed independently. There is no bundler: keep
+imports relative and dependency-free. The graph page draws LightRAG's entity
+graph on a canvas, and the chat page renders model output Markdown after
+escaping it — never insert model text with `innerHTML` unescaped.
 
 ## Configuration
 
