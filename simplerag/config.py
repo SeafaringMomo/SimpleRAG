@@ -101,8 +101,24 @@ class Settings:
     # ------------------------------------------------------- MCP storage
     # `gateway` sends vector and object IO through the MCP services; `direct`
     # keeps the Milvus / MinIO SDK path for a storage the gateway cannot reach.
+    # The gateway runs as its own service (its own repository), so the workbench
+    # reads the handful of values it needs to *reach* it here rather than
+    # importing the MCP package.
     mcp_storage_mode: str = os.getenv("MCP_STORAGE_MODE", "gateway")
     mcp_gateway_url: str = os.getenv("MCP_GATEWAY_URL", "")
+    mcp_gateway_host: str = os.getenv("MCP_GATEWAY_HOST", "127.0.0.1")
+    mcp_gateway_port: int = int(os.getenv("MCP_GATEWAY_PORT", "8765"))
+    mcp_public_url: str = os.getenv("MCP_PUBLIC_URL", "")
+    mcp_auth_mode: str = os.getenv("MCP_AUTH_MODE", "dev")
+    mcp_dev_token: str = os.getenv("MCP_DEV_TOKEN", "dev-token")
+    # The object tool's inline ceiling, mirrored for `put_bytes`'s size choice.
+    mcp_max_inline_kb: int = int(os.getenv("MCP_MAX_INLINE_KB", "1024"))
+
+    @property
+    def mcp_base_url(self) -> str:
+        """Where the gateway is reached: explicit URL, public URL, else host:port."""
+        url = (self.mcp_gateway_url or self.mcp_public_url or "").strip().rstrip("/")
+        return url or f"http://{self.mcp_gateway_host}:{self.mcp_gateway_port}"
     # ------------------------------------------------------------- MinerU
     mineru_url: str = os.getenv("MINERU_URL", "")
     mineru_backend: str = os.getenv("MINERU_BACKEND", "pipeline")

@@ -8,18 +8,21 @@ that would otherwise leak into every caller:
 * bearer-token auth and RFC 6750 error surfacing;
 * turning a tool result into a typed contract model, and a tool error into the
   exception the caller can act on.
+
+The gateway is a separate service with its own repository, so this module reads
+only the connection values (base URL, auth mode, token) from the workbench's own
+`settings` — it never imports the `rag_mcp` package.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import threading
 from typing import Any, Awaitable, Callable, TypeVar
 
 from pydantic import BaseModel
 
-from rag_mcp.sdk.settings import load_settings
+from simplerag.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -49,11 +52,7 @@ def gateway_url(service: str) -> str:
     reached through a different address than the settings file records (a reverse
     proxy, a tunnel, or a test server on another port).
     """
-    explicit = os.getenv("MCP_GATEWAY_URL", "").strip()
-    if explicit:
-        return f"{explicit.rstrip('/')}/mcp/{service}"
-    settings = load_settings()
-    return f"{settings.base_url}/mcp/{service}"
+    return f"{settings.mcp_base_url}/mcp/{service}"
 
 
 class GatewayClient:
@@ -81,12 +80,11 @@ class GatewayClient:
     def token(self) -> str:
         if self._token is not None:
             return self._token
-        settings = load_settings()
-        if settings.auth_mode.lower() != "dev":
+        if settings.mcp_auth_mode.lower() != "dev":
             raise GatewayAuthError(
                 "gateway runs in oauth mode; a bearer token must be supplied or "
                 "fetched through the authorization flow")
-        return settings.dev_token
+        return settings.mcp_dev_token
 
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
         if self._loop is None:

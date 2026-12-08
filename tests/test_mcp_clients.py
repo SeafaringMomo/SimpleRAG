@@ -188,5 +188,23 @@ def test_direct_mode_is_selectable(monkeypatch) -> None:
 
 
 def test_gateway_url_honours_override(monkeypatch) -> None:
-    monkeypatch.setenv("MCP_GATEWAY_URL", "http://proxy:9000/")
+    """`MCP_GATEWAY_URL` wins over the host/port pair, for a proxy or tunnel."""
+    import dataclasses
+
+    from simplerag.config import settings
+
+    monkeypatch.setattr(gateway, "settings", dataclasses.replace(
+        settings, mcp_gateway_url="http://proxy:9000/", mcp_gateway_host="",
+        mcp_public_url=""))
     assert gateway.gateway_url("vector") == "http://proxy:9000/mcp/vector"
+
+
+def test_gateway_url_defaults_to_host_and_port(monkeypatch) -> None:
+    import dataclasses
+
+    from simplerag.config import settings
+
+    monkeypatch.setattr(gateway, "settings", dataclasses.replace(
+        settings, mcp_gateway_url="", mcp_public_url="",
+        mcp_gateway_host="10.0.0.5", mcp_gateway_port=1578))
+    assert gateway.gateway_url("object") == "http://10.0.0.5:1578/mcp/object"

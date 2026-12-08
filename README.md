@@ -1,6 +1,6 @@
 # SimpleRAG — 模型与 RAG 工作台
 
-面向单用户的 FastAPI Web 原型：OpenAI 兼容模型连通检查与聊天、BGE 向量调用、MinerU/MarkItDown 文档解析与批量转换、**LightRAG 图谱增强检索**、Milvus 向量检索、MinIO 原件存储、SQLite Token 用量账本。
+面向单用户的 FastAPI Web 原型：OpenAI 兼容模型连通检查与聊天、BGE 向量调用、MinerU/MarkItDown 文档解析与批量转换、**LightRAG 图谱增强检索**、Milvus 向量检索、MinIO 原件存储、SQLite Token 用量账本。存储读写经独立的 `rag_mcp` MCP 网关服务，本仓库只保留客户端。
 
 > 当前为测试阶段版本：`v0.1.0`。English documentation: [README.en.md](README.en.md)
 
@@ -50,7 +50,7 @@
 cp .env.example .env      # 然后填写 AI_API_KEY 与各远程服务地址
 ```
 
-`.env.example` 与 `.env` 结构一一对应，按「模型服务 / Milvus·MinIO / MinerU / Neo4j / LightRAG / MCP 网关 / 本机运行」分段；模板中所有密码与密钥均为空或占位值。`.env` 含密钥，**不要提交到任何仓库或外部服务**；仓库只保留 `.env.example`。
+**.env.example 与 .env 结构一一对应，按「模型服务 / Milvus·MinIO / MinerU / Neo4j / LightRAG / MCP 网关 / 本机运行」分段；模板中所有密码与密钥均为空或占位值。`.env` 含密钥，**不要提交到任何仓库或外部服务**；仓库只保留 `.env.example`。网关（`rag_mcp` 仓库）有自己的一份 `.env`，两边共享的键（`MCP_AUTH_MODE`、`MCP_DEV_TOKEN`、端口）需要保持一致。
 
 ## 启动
 
@@ -60,6 +60,14 @@ cp .env.example .env      # 然后填写 AI_API_KEY 与各远程服务地址
 uv sync                      # 按 pyproject.toml 建 .venv 并装依赖
 uv run python app.py         # 或 uv run simplerag
 ```
+
+存储读写默认经 MCP 网关，所以**先把网关跑起来**（它在 `rag_mcp` 仓库，是一个独立服务）：
+
+```bash
+cd ../rag_mcp && uv sync && .venv/bin/python -m rag_mcp.gateway.main
+```
+
+只想直连 Milvus / MinIO 时，可在 `.env` 设 `MCP_STORAGE_MODE=direct`，这样不必启动网关。
 
 打开 `http://127.0.0.1:8000`（地址与端口由 `.env` 的 `HOST` / `PORT` 决定），API 文档在 `/docs`。
 
@@ -87,13 +95,8 @@ simplerag/             应用包
   core/                usage_store（SQLite 账本）、model_registry、settings_store、object_store
   parsing/             document_parser（统一文档 schema）、mineru_client
   services/            embedding、documents、conversions、chat、engines（引擎存储映射）、lightrag_bridge / lightrag_engine / lightrag_ingest
-  clients/             出站适配层（后续切到 MCP gateway）
+  clients/             出站适配层：MCP gateway 客户端 + 直连 SDK 回退
   api/                 app.py + routes/ 按域拆分
-rag_mcp/               MCP 层（独立包）
-  sdk/                 auth / audit / validation / metrics
-  vector/              Milvus MCP 服务
-  object/              MinIO MCP 服务
-  gateway/             API Gateway / MCP Router（OAuth 2.1）
 web/                   前端静态文件：无构建步骤的原生 ES 模块
   app.js               壳层：标签页、主题、刷新、模块注册
   core.js              共享工具：请求、转义、状态徽章、弹窗、提示
@@ -200,95 +203,31 @@ LightRAG 自己读取的键（`config.py` 不读）另有一组，键名与本�
 
 **图谱数据来自 LightRAG 引擎**：原生引擎只写 chunk 向量，不产生实体关系图，所以知识图谱页只反映 `lightrag` 引擎入库的文档。
 
-## MCP 层（P2 已完成）
+## MCP 存储服务（独立仓库）
 
-`rag_mcp` 是独立于应用包的一层，把 Milvus 与 MinIO 的能力封装成 MCP 工具。应用通过 gateway 走 HTTP 调用，存储的读写不再直连 SDK。
+Milvus 与 MinIO 的读写封装成 MCP 工具，由 **独立的 `rag_mcp` 仓库**提供，不再放在本仓库内。工作台通过 gateway 走 HTTP 调用，自身不持有 MinIO 凭据，也不 import `rag_mcp`。
 
-启动与切换：
-
-```bash
-mcp-gateway                       # 或 .venv/bin/python -m rag_mcp.gateway.main
-MCP_STORAGE_MODE=gateway          # 应用经 MCP 服务读写存储（默认）
-MCP_STORAGE_MODE=direct           # 回退到直连 Milvus / MinIO SDK
-```
-
-网关默认 `127.0.0.1:8765`，挂载 `/mcp/vector` 与 `/mcp/object`，另有 `/healthz` 与 `/metrics`。
-
-**给外部团队接入**：同一进程还提供 `/v1` REST/JSON 接口（`GET /v1/openapi.json` 是机器可读描述），不需要 MCP SDK。接口契约、鉴权流程与错误语义见 [`rag_mcp/INTERFACE.md`](rag_mcp/INTERFACE.md)。
-
-**独立部署**：`rag_mcp` 不 import `simplerag`，可单独打包成 wheel 装进任何 Python 3.12 环境：
+启动顺序（网关必须先起）：
 
 ```bash
-scripts/build_rag_mcp_wheel.sh              # 输出 rag_mcp/dist/rag_mcp-0.1.0-py3-none-any.whl
-pip install rag_mcp-0.1.0-py3-none-any.whl  # 只带 mcp / pymilvus / minio 等存储依赖
-mcp-gateway                                 # 服务与网关一起启动
+# 1. 网关（在 rag_mcp 仓库里）
+cd ../rag_mcp && .venv/bin/python -m rag_mcp.gateway.main
+
+# 2. 工作台
+.venv/bin/python app.py
 ```
 
-wheel 装进 site-packages 后，`.env` 与默认 `data/` 放在**启动目录**（或设 `RAG_MCP_HOME`、`RAG_MCP_ENV_FILE`），不要指望它出现在 site-packages 里。`MCP_AUTH_MODE=dev` 使用 `MCP_DEV_TOKEN`；`oauth` 走授权码 + PKCE，并在本地确认页输入 `MCP_ADMIN_PASSWORD`。网关只允许绑定回环地址——它承载 bearer token 和未加密的确认表单。
+网关默认 `127.0.0.1:8765`，挂载 `/mcp/vector` 与 `/mcp/object`，另有 `/healthz`、`/metrics`，以及给非 MCP 栈用的 `/v1` REST 接口。
 
-应用侧实现在 `simplerag/clients/`：`gateway.py` 负责会话、鉴权与错误分类，`vector_store.py` / `object_store.py` 提供与原有调用等价的动词。向量以 base64 float32 传输；对象超过内联上限时自动改为预签名直传/直取。
+工作台这边只读 `.env` 里「MCP 网关」段的连接值（`MCP_GATEWAY_URL` 或 `MCP_GATEWAY_HOST`/`MCP_GATEWAY_PORT`、`MCP_AUTH_MODE`、`MCP_DEV_TOKEN`、`MCP_MAX_INLINE_KB`），**这些值必须与网关的 `.env` 一致**。`MCP_STORAGE_MODE=gateway`（默认）经网关读写存储，`direct` 回退为直连 Milvus / MinIO SDK。
 
-两条链路均已在真实服务上验证：
+应用侧实现在 `simplerag/clients/`：`gateway.py` 负责会话、鉴权与错误分类，`vector_store.py` / `object_store.py` 提供与直连时等价的动词。向量以 base64 float32 传输；对象超过内联上限时自动改为预签名直传/直取。
 
-| 链路 | 覆盖 | 结果 |
-| --- | --- | --- |
-| 向量（Milvus） | ensure → upsert → search → describe → delete | 写入 2 条、检索命中、删除后行数归零 |
-| 对象（MinIO） | 建桶 → 内联上传/下载 → stat → list → 删除 | 370 字节内联往返一致 |
-| 对象（预签名） | 2 MB 大对象 PUT/GET | 通过预签名直传直取，内容逐字节一致 |
-| direct 回退 | `MCP_STORAGE_MODE=direct` 的 Milvus / MinIO | 与 gateway 模式行为一致 |
-
-```
-rag_mcp/
-  sdk/      共享 SDK：鉴权中间件、审计、Schema 校验、metrics
-  vector/   Milvus 服务：9 个工具，检索出参为 chunk 列表
-  object/   MinIO 服务：10 个工具，小对象内联、大对象预签名
-  gateway/  API Gateway / MCP Router（P3）
-```
-
-**向量服务工具**：`health`、`collections_list`、`collection_describe`、`chunks_search`、`chunks_list`（读）；`collection_ensure`、`chunks_upsert`、`chunks_delete`、`chunks_backfill_meta`（写）。
-
-`chunks_list` 按 `chunk_index` 返回一个文档已存的全部片段，用于重建索引时沿用原有的页码与章节。
-
-检索出参（`chunks_search` 的 `structuredContent`）：
-
-```json
-{
-  "chunks": [{
-    "chunk_id": "doc1-0", "document_id": "doc1", "content": "……",
-    "title": "White paper", "url": "minio://bucket/documents/doc1/a.pdf",
-    "page": 12, "chunk_index": 0, "score": 0.87,
-    "metadata": {"doc_name": "a.pdf", "section": "3.2",
-                 "embedding_model": "bge-m3", "collection": "tmp_documents"}
-  }],
-  "total": 1,
-  "query": {"collection": "tmp_documents", "top_k": 5, "filter": null}
-}
-```
-
-`page`、`title` 在文档解析不到时降级为 `null` / 空串，不报错。
-
-**分片溯源**：入库时每段都会带上自己所在页码和最近的上级标题（`page` / `metadata.section`），由 `simplerag/parsing/document_parser.py::chunk_provenance` 从统一文档的 `pages` 块序推得，不依赖切分器。`chunks_upsert` 接受逐段的 `pages` / `sections` 两个等长列表；文档级的 `page` / `section` 仅在逐段值缺省时作为兜底。重建索引按文本匹配沿用旧元数据，文本变了的片段留空而不是给一个过期的页码。
-
-**对象服务工具**：`health`、`object_stat`、`object_get`、`object_list`、`presign_get`（读）；`bucket_ensure`、`object_put`、`object_remove`、`object_remove_prefix`、`presign_put`（写）。
-
-### 数据通道
-
-- **向量**：`f32_base64`，小端 float32。1024 维约 5.5KB/块，避免 JSON 十进制膨胀撞上请求体上限。
-- **对象**：≤ `MCP_MAX_INLINE_KB` 走 base64 内联；原件与 ZIP 走预签名 URL，字节不经过 JSON-RPC。
-- **鉴权**：每个工具声明 scope（`rag:read` / `rag:write`），`ScopeGuardMiddleware` 在 handler 之前拒绝越权调用。
-- **可观测**：每次 `tools/call` 落到 `MCP_AUDIT_DATABASE`（不记录正文），并计入 `mcp_tool_calls_total` 等指标。
-
-### 本地运行与测试
-
-```bash
-uv run python -m pytest tests -q     # 全部为进程内契约测试，不需要 Milvus / MinIO
-```
-
-`MCP_AUTH_MODE=dev` 时服务接受 `MCP_DEV_TOKEN`，可直接用 MCP Inspector 连接，无需 OAuth 往返。
+工具清单、`/v1` 路由、鉴权流程与错误语义见 `rag_mcp` 仓库的 `README.md` 与 `INTERFACE.md`。
 
 ## 开发说明
 
-导入统一用包内绝对路径（如 `from simplerag.config import settings`、`from rag_mcp.sdk import auth`），不用相对导入，也不依赖 `sys.path` 或软链。
+导入统一用包内绝对路径（如 `from simplerag.config import settings`），不用相对导入，也不依赖 `sys.path` 或软链。工作台不 import `rag_mcp`，只通过 gateway 的 HTTP 接口访问存储服务。
 
 ```bash
 uv run python app.py            # 或

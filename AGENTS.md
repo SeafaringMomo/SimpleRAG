@@ -6,8 +6,12 @@ SimpleRAG is a single-user RAG workbench: it converts documents, indexes them,
 and answers questions over them. There are two retrieval engines over the same
 source text — a **native** chunk store (chunk → embed → Milvus) and an optional
 **LightRAG** graph index (chunk → LLM entity/relation extraction → graph +
-vectors). Storage (Milvus, MinIO) is also exposed as an MCP service layer with an
-OAuth 2.1 gateway in front of it.
+vectors).
+
+Storage (Milvus, MinIO) is reached through an **MCP gateway**, which is a
+separate service in its own repository (`rag_mcp`, checked out beside this one).
+This repository never imports that package: it holds only the client side
+(`simplerag/clients/`) and the connection settings.
 
 ## Layout
 
@@ -21,13 +25,8 @@ simplerag/             the application package
   parsing/             document_parser (unified document schema), mineru_client
   services/            embedding, documents, conversions, chat, lightrag_bridge /
                        lightrag_engine / lightrag_ingest
-  clients/             outbound adapters (the MCP-gateway cut-over lives here)
+  clients/             outbound adapters: gateway client + direct SDK fallback
   api/                 app.py (assembly) + routes/ (split by domain)
-rag_mcp/               the MCP layer, a separate top-level package
-  sdk/                 auth, audit, schema validation, metrics
-  vector/              Milvus MCP service (8 tools)
-  object/              MinIO MCP service (10 tools)
-  gateway/             MCP router + OAuth 2.1 authorization server
 web/                   frontend static files, mounted at /web (no build step)
   app.js               shell: tabs, theme, refresh, module registry
   core.js              shared helpers (fetch, escaping, badges, dialogs, toasts)
@@ -38,8 +37,9 @@ tests/
 LightRAG/              upstream checkout, editable-installed, git-ignored (NOT repo code)
 ```
 
-Two top-level packages ship by design (`pyproject.toml`
-`[tool.hatch.build.targets.wheel] packages`): `simplerag` and `rag_mcp`.
+`pyproject.toml` packages only `simplerag` and declares only this app's entry
+point. The MCP services, gateway and their tests live in the sibling `rag_mcp`
+repository (its own `.env`, `pyproject.toml`, and `mcp-gateway` entry point).
 
 ## Commands
 
@@ -51,11 +51,14 @@ The virtualenv is `.venv` in the project root. It has **no pip**; install with
 .venv/bin/python -m pytest tests/test_x.py   # one file
 .venv/bin/python -m uvicorn simplerag.api.app:app --reload   # dev server
 .venv/bin/python app.py                       # same app, launcher path
-.venv/bin/python -m rag_mcp.gateway.main      # MCP gateway (or `mcp-gateway`)
 ```
 
-Optional extras: `uv sync --extra mcp`, `uv sync --extra lightrag`,
-`uv sync --extra dev`.
+Optional extras: `uv sync --extra lightrag`, `uv sync --extra dev`.
+
+The MCP gateway is started from its own checkout (`cd ../rag_mcp`, then
+`.venv/bin/python -m rag_mcp.gateway.main` or `mcp-gateway`). With
+`MCP_STORAGE_MODE=gateway` (the default) the gateway must be running before an
+upload; `direct` falls back to the Milvus / MinIO SDKs.
 
 ## Architecture notes
 
@@ -77,14 +80,11 @@ owns one event-loop thread and submits coroutines to it with
 `run_coroutine_threadsafe`. Never drive an engine from its own loop thread — the
 guard raises instead of deadlocking.
 
-**The gateway must bind loopback.** It serves bearer tokens and an unencrypted
-consent form (`MCP_AUTH_MODE=oauth`); `build_app` refuses a non-loopback host.
-Remote access needs a TLS-terminating reverse proxy in front.
-
-**OAuth codes and pending requests are peek-then-consume.** `peek_pending` and
-`peek_code` must not consume: the consent page re-renders on reload and PKCE is
-verified before the code is spent, so only a successful exchange calls
-`delete_code`.
+**Storage crosses a process boundary.** The gateway serves bearer tokens and an
+unencrypted consent form (`MCP_AUTH_MODE=oauth`) and refuses a non-loopback bind;
+remote access needs a TLS-terminating reverse proxy in front. The workbench reads
+`MCP_GATEWAY_URL` (or host/port), `MCP_AUTH_MODE`, `MCP_DEV_TOKEN` and
+`MCP_MAX_INLINE_KB` from its own `.env`; those values must match the gateway's.
 
 **Two servers need one workspace.** The workbench and the gateway both read
 `data/usage.sqlite3` and write SQLite of their own; the gateway keeps its OAuth
@@ -105,9 +105,15 @@ escaping it — never insert model text with `innerHTML` unescaped.
 `.env` (git-ignored) is the source of truth; `.env.example` is the template and
 must be updated whenever a knob is added. Key groups: server (HOST/PORT/CORS),
 models (`CHAT_MODEL`, `EMBEDDING_MODEL`, `MODELS`), chunking, storage (Milvus /
-MinIO), MCP (`MCP_AUTH_MODE`, `MCP_DEV_TOKEN`, `MCP_ADMIN_PASSWORD`,
-`MCP_GATEWAY_PORT`), LightRAG (`LIGHTRAG_VECTOR_STORAGE`, `LIGHTRAG_WORKSPACE`,
-`LIGHTRAG_CHUNK_TOKEN_SIZE`, `MINIO_BUCKET_LIGHTRAG`, `DEFAULT_ENGINE`).
+MinIO), MCP connection (`MCP_STORAGE_MODE`, `MCP_GATEWAY_URL`,
+`MCP_GATEWAY_HOST`/`MCP_GATEWAY_PORT`, `MCP_AUTH_MODE`, `MCP_DEV_TOKEN`,
+`MCP_MAX_INLINE_KB`), LightRAG (`LIGHTRAG_VECTOR_STORAGE`,
+`LIGHTRAG_WORKSPACE`, `LIGHTRAG_CHUNK_TOKEN_SIZE`, `MINIO_BUCKET_LIGHTRAG`,
+`DEFAULT_ENGINE`).
+
+The gateway's own settings (`MCP_PUBLIC_URL`, `MCP_DEV_SCOPES`,
+`MCP_ADMIN_PASSWORD`, `MCP_AUDIT_DATABASE`, storage endpoints) belong to its
+repository's `.env`.
 
 `MODELS` lists what the picker offers; the configured `CHAT_MODEL` /
 `EMBEDDING_MODEL` are always added back to it, because a default missing from
@@ -119,7 +125,7 @@ MinIO), MCP (`MCP_AUTH_MODE`, `MCP_DEV_TOKEN`, `MCP_ADMIN_PASSWORD`,
 - English for code comments, log messages and commit messages. User-facing
   strings in the WebUI/API may be Chinese; `README.md` and `README.en.md` are
   both maintained.
-- `from simplerag.utils...`-style absolute imports; never `agent_test.rag.*`.
+- `from simplerag...`-style absolute imports; never `agent_test.rag.*`.
 - Use `logging`, not `print`.
 - Async in the FastAPI layer; blocking storage calls go through
   `asyncio.to_thread` or the engine's own loop.
@@ -128,9 +134,9 @@ MinIO), MCP (`MCP_AUTH_MODE`, `MCP_DEV_TOKEN`, `MCP_ADMIN_PASSWORD`,
 
 - Tests live under `tests/`, mirroring the module under test. Add a regression
   pin for every bug fix; extend an existing test before adding a new one.
-- Prefer contract tests with fakes over live services. The LightRAG and gateway
-  suites stub LightRAG / the MCP services respectively, so no Milvus or MinIO is
-  needed.
+- Prefer contract tests with fakes over live services. The LightRAG suite stubs
+  LightRAG, and the gateway-client tests stub the MCP session, so no Milvus or
+  MinIO is needed. The gateway's own suites live in the `rag_mcp` repository.
 - A change to a storage client, the model bridge or the gateway is verified live
   once by hand; the suite pins the contract, not the provider.
 - Every test must assert an observable outcome and must be able to fail.

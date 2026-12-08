@@ -22,13 +22,13 @@ dependencies = [
     "pymupdf>=1.24",
     "pymilvus>=2.5,<3",
     "minio>=7.2,<8",
+    # The workbench talks to the MCP gateway over the MCP SDK, so the client
+    # side is a runtime dependency. The gateway and its services live in the
+    # separate rag_mcp repository and are not packaged here.
+    "mcp>=2.3,<3",
 ]
 
 [project.optional-dependencies]
-mcp = [
-    "mcp>=2.3,<3",
-    "prometheus-client>=0.20,<1",
-]
 dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",
@@ -40,15 +40,14 @@ lightrag = [
     "lightrag-hku>=1.5.9,<2",
 ]
 
-# Two top-level packages by design:
-#   simplerag  - the application (web API, services, parsing, clients)
-#   rag_mcp    - the MCP layer (shared SDK, vector/object services, gateway)
+# The application package only. The MCP storage layer (`rag_mcp`) is a separate
+# service with its own repository, `.env` and entry point; the workbench reaches
+# it over HTTP through the gateway.
 [tool.hatch.build.targets.wheel]
-packages = ["simplerag", "rag_mcp"]
+packages = ["simplerag"]
 
 [project.scripts]
 simplerag = "simplerag.api.app:main"
-mcp-gateway = "rag_mcp.gateway.main:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

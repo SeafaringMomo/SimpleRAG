@@ -6,9 +6,8 @@ is now the gateway. Vectors cross the boundary as base64 float32, so the REST/MC
 payload stays compact and dimension-checked on the far side.
 
 Storage mode (`MCP_STORAGE_MODE`) decides whether these calls go to the gateway
-or to the local Milvus SDK. `gateway` is the default when the MCP extra is
-installed; `direct` keeps the pre-gateway path available for a Milvus that the
-gateway cannot reach.
+or to the local Milvus SDK. `gateway` is the default; `direct` keeps the
+pre-gateway path available for a Milvus that the gateway cannot reach.
 """
 from __future__ import annotations
 

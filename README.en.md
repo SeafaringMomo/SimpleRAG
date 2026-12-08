@@ -1,6 +1,6 @@
 # SimpleRAG — Model & RAG Workbench
 
-A single-user FastAPI web prototype: OpenAI-compatible model health checks and chat, BGE embeddings, MinerU/MarkItDown document parsing and batch conversion, **LightRAG graph-augmented retrieval**, Milvus vector search, MinIO object storage, and a SQLite token usage ledger.
+A single-user FastAPI web prototype: OpenAI-compatible model health checks and chat, BGE embeddings, MinerU/MarkItDown document parsing and batch conversion, **LightRAG graph-augmented retrieval**, Milvus vector search, MinIO object storage, and a SQLite token usage ledger. Storage IO goes through the separate `rag_mcp` MCP gateway service; this repository keeps only the client side.
 
 > Current testing-stage version: `v0.1.0`. Chinese documentation: [README.md](README.md).
 
@@ -61,6 +61,16 @@ uv sync                      # creates .venv and installs from pyproject.toml
 uv run python app.py         # or: uv run simplerag
 ```
 
+Storage IO goes through the MCP gateway by default, so **start the gateway first**
+(it lives in the separate `rag_mcp` repository):
+
+```bash
+cd ../rag_mcp && uv sync && .venv/bin/python -m rag_mcp.gateway.main
+```
+
+To talk to Milvus / MinIO directly instead, set `MCP_STORAGE_MODE=direct` in
+`.env`; the gateway is then not needed.
+
 Open `http://127.0.0.1:8000` (host and port come from `HOST` / `PORT` in `.env`); the API docs are at `/docs`.
 
 Nothing depends on the current working directory: `web/`, `data/`, `logs/` and `.env` are resolved from the package location by `simplerag/paths.py`, so the app behaves the same when launched from anywhere or after the project directory is moved.
@@ -87,13 +97,8 @@ simplerag/             the application package
   core/                usage_store (SQLite ledger), model_registry, settings_store, object_store
   parsing/             document_parser (unified document schema), mineru_client
   services/            embedding, documents, conversions, chat, engines (engine storage map), lightrag_bridge / lightrag_engine / lightrag_ingest
-  clients/             outbound adapters (later switched to the MCP gateway)
+  clients/             outbound adapters: MCP gateway client + direct SDK fallback
   api/                 app.py + routes/ split by domain
-rag_mcp/               MCP layer (separate package)
-  sdk/                 auth / audit / validation / metrics
-  vector/              Milvus MCP service
-  object/              MinIO MCP service
-  gateway/             API gateway / MCP router (OAuth 2.1)
 web/                   frontend: native ES modules with no build step
   app.js               shell: tabs, theme, refresh, module registry
   core.js              shared helpers: fetch, escaping, badges, dialogs, toasts
@@ -218,95 +223,31 @@ stylesheet exists, and every view has a registering module.
 **The graph comes from the LightRAG engine**: the native engine only writes chunk
 vectors, so the Knowledge Graph page reflects documents indexed with `lightrag`.
 
-## MCP layer (P2 complete)
+## MCP storage service (separate repository)
 
-`rag_mcp` is a package separate from the application. It exposes Milvus and MinIO as MCP tools; the app talks to them over HTTP through the gateway instead of calling the storage SDKs directly.
+Milvus and MinIO are exposed as MCP tools by the **separate `rag_mcp` repository**, not by this one. The workbench calls them over HTTP through the gateway: it holds no MinIO credentials and never imports `rag_mcp`.
 
-Running it and choosing a backend:
-
-```bash
-mcp-gateway                       # or .venv/bin/python -m rag_mcp.gateway.main
-MCP_STORAGE_MODE=gateway          # the app reads and writes storage via the MCP services (default)
-MCP_STORAGE_MODE=direct           # fall back to the Milvus / MinIO SDKs
-```
-
-The gateway listens on `127.0.0.1:8765` by default, mounting `/mcp/vector` and `/mcp/object`, plus `/healthz` and `/metrics`.
-
-**For other teams**: the same process serves a `/v1` REST/JSON surface (`GET /v1/openapi.json` describes it), so an integration does not need an MCP SDK. The contract, auth flow and error semantics are in [`rag_mcp/INTERFACE.md`](rag_mcp/INTERFACE.md).
-
-**Standalone deployment**: `rag_mcp` never imports `simplerag`, so it packages into a wheel that installs into any Python 3.12 environment:
+Start order (the gateway must come first):
 
 ```bash
-scripts/build_rag_mcp_wheel.sh              # writes rag_mcp/dist/rag_mcp-0.1.0-py3-none-any.whl
-pip install rag_mcp-0.1.0-py3-none-any.whl  # storage deps only: mcp / pymilvus / minio
-mcp-gateway                                 # services and gateway in one process
+# 1. gateway, from the rag_mcp repository
+cd ../rag_mcp && .venv/bin/python -m rag_mcp.gateway.main
+
+# 2. the workbench
+.venv/bin/python app.py
 ```
 
-Once installed under `site-packages`, put `.env` and the default `data/` in the **working directory** (or set `RAG_MCP_HOME` / `RAG_MCP_ENV_FILE`); they are not read from `site-packages`. `MCP_AUTH_MODE=dev` accepts `MCP_DEV_TOKEN`; `oauth` runs authorization-code + PKCE with a local consent page gated by `MCP_ADMIN_PASSWORD`. It refuses to bind a non-loopback address — it carries bearer tokens and an unencrypted consent form.
+The gateway listens on `127.0.0.1:8765` by default, mounting `/mcp/vector` and `/mcp/object`, plus `/healthz`, `/metrics` and a `/v1` REST surface for stacks that do not speak MCP.
 
-The application side lives in `simplerag/clients/`: `gateway.py` owns sessions, auth and error classification; `vector_store.py` / `object_store.py` expose the same verbs the code used before. Vectors travel as base64 float32, and objects above the inline limit switch to a presigned upload/download automatically.
+The workbench reads only the connection values from its own `.env` (`MCP_GATEWAY_URL` or `MCP_GATEWAY_HOST`/`MCP_GATEWAY_PORT`, `MCP_AUTH_MODE`, `MCP_DEV_TOKEN`, `MCP_MAX_INLINE_KB`), and **those must match the gateway's `.env`**. `MCP_STORAGE_MODE=gateway` (the default) routes storage through the gateway; `direct` falls back to the Milvus / MinIO SDKs.
 
-Both paths are verified against the real services:
+The application side lives in `simplerag/clients/`: `gateway.py` owns sessions, auth and error classification; `vector_store.py` / `object_store.py` expose the same verbs the direct path did. Vectors travel as base64 float32, and objects above the inline limit switch to a presigned upload/download automatically.
 
-| Path | Coverage | Result |
-| --- | --- | --- |
-| Vector (Milvus) | ensure → upsert → search → describe → delete | 2 rows written, search hit, 0 rows after delete |
-| Object (MinIO) | bucket ensure → inline put/get → stat → list → delete | 370-byte inline round trip identical |
-| Object (presigned) | 2 MB object PUT/GET | transferred via presigned URLs, byte-identical |
-| direct fallback | `MCP_STORAGE_MODE=direct` over Milvus / MinIO | same behaviour as the gateway path |
-
-```
-rag_mcp/
-  sdk/      shared SDK: auth middleware, audit, schema validation, metrics
-  vector/   Milvus service: 9 tools, search returns a chunk list
-  object/   MinIO service: 10 tools, inline small objects / presign large ones
-  gateway/  API gateway / MCP router (P3)
-```
-
-**Vector tools**: `health`, `collections_list`, `collection_describe`, `chunks_search`, `chunks_list` (read); `collection_ensure`, `chunks_upsert`, `chunks_delete`, `chunks_backfill_meta` (write).
-
-`chunks_list` returns every stored chunk of one document in `chunk_index` order, so a re-index can carry the recorded page and section forward.
-
-Search result (`chunks_search` `structuredContent`):
-
-```json
-{
-  "chunks": [{
-    "chunk_id": "doc1-0", "document_id": "doc1", "content": "...",
-    "title": "White paper", "url": "minio://bucket/documents/doc1/a.pdf",
-    "page": 12, "chunk_index": 0, "score": 0.87,
-    "metadata": {"doc_name": "a.pdf", "section": "3.2",
-                 "embedding_model": "bge-m3", "collection": "tmp_documents"}
-  }],
-  "total": 1,
-  "query": {"collection": "tmp_documents", "top_k": 5, "filter": null}
-}
-```
-
-`page` and `title` degrade to `null` / empty string when the parser could not provide them; they never fail the call.
-
-**Chunk provenance**: every stored chunk carries the page it starts on and the nearest preceding heading (`page` / `metadata.section`), derived from the unified document's `pages` block order by `simplerag/parsing/document_parser.py::chunk_provenance` — not from the chunker. `chunks_upsert` takes two equally long per-chunk lists, `pages` and `sections`; the document-wide `page` / `section` are only a fallback when those are omitted. A re-index carries the previous metadata over by matching chunk text, leaving a changed chunk blank instead of labelling it with a stale page.
-
-**Object tools**: `health`, `object_stat`, `object_get`, `object_list`, `presign_get` (read); `bucket_ensure`, `object_put`, `object_remove`, `object_remove_prefix`, `presign_put` (write).
-
-### Data channels
-
-- **Vectors**: `f32_base64`, little-endian float32. A 1024-dimension vector is ~5.5 KB, so batches stay inside the request body limit.
-- **Objects**: up to `MCP_MAX_INLINE_KB` goes inline as base64; originals and ZIPs use presigned URLs, so their bytes never traverse JSON-RPC.
-- **Auth**: every tool declares a scope (`rag:read` / `rag:write`); `ScopeGuardMiddleware` rejects a call before its handler runs.
-- **Observability**: every `tools/call` is written to `MCP_AUDIT_DATABASE` (never the text itself) and counted in `mcp_tool_calls_total`.
-
-### Running and testing
-
-```bash
-uv run python -m pytest tests -q     # in-process contract tests, no Milvus/MinIO needed
-```
-
-With `MCP_AUTH_MODE=dev` the services accept `MCP_DEV_TOKEN`, so MCP Inspector can connect without an OAuth round trip.
+The tool list, `/v1` routes, auth flow and error semantics live in that repository's `README.md` and `INTERFACE.md`.
 
 ## Development notes
 
-Imports use package-absolute paths (`from simplerag.config import settings`, `from rag_mcp.sdk import auth`) — no relative imports, no `sys.path` tricks, no symlink shims.
+Imports use package-absolute paths (`from simplerag.config import settings`) — no relative imports, no `sys.path` tricks, no symlink shims. The workbench does not import `rag_mcp`; it reaches the storage services through the gateway's HTTP interface.
 
 ```bash
 uv run python app.py            # or

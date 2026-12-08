@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 
 from simplerag.clients.gateway import GatewayClient, GatewayToolError, get_client
-from rag_mcp.sdk.settings import load_settings
+from simplerag.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,16 @@ def storage_mode() -> str:
 
 
 def bucket() -> str:
-    return load_settings().minio_bucket
+    return settings.minio_bucket
+
+
+def _inline_limit() -> int:
+    """Bytes below which an upload goes inline rather than through presign.
+
+    The gateway's own ceiling is `MCP_MAX_INLINE_KB`; the workbench mirrors it so
+    it can pick the path without asking the gateway first.
+    """
+    return settings.mcp_max_inline_kb * 1024
 
 
 def ensure_bucket(bucket_name: str | None = None) -> str:
@@ -45,7 +54,7 @@ def put_bytes(object_name: str, payload: bytes, content_type: str,
               bucket_name: str | None = None) -> str:
     """Upload a body: inline when small, otherwise via a presigned PUT."""
     bucket_name = bucket_name or bucket()
-    limit = load_settings().max_inline_object_bytes
+    limit = _inline_limit()
     if len(payload) <= limit:
         _client().call("object_put", {
             "key": object_name,
