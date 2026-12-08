@@ -27,7 +27,8 @@ def connection():
             status TEXT NOT NULL, chunks INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
             error TEXT, chunk_size INTEGER NOT NULL DEFAULT 900,
             chunk_overlap INTEGER NOT NULL DEFAULT 120,
-            embedding_model TEXT NOT NULL DEFAULT '', collection_name TEXT NOT NULL DEFAULT ''
+            embedding_model TEXT NOT NULL DEFAULT '', collection_name TEXT NOT NULL DEFAULT '',
+            engine TEXT NOT NULL DEFAULT 'native', bucket TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS app_settings (
             key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL
@@ -60,6 +61,13 @@ def connection():
             db.execute("ALTER TABLE documents ADD COLUMN embedding_model TEXT NOT NULL DEFAULT ''")
         if "collection_name" not in columns:
             db.execute("ALTER TABLE documents ADD COLUMN collection_name TEXT NOT NULL DEFAULT ''")
+        # Engine ownership and the MinIO bucket the original lives in. Rows
+        # written before the split are native documents in the default bucket,
+        # which the empty defaults already represent.
+        if "engine" not in columns:
+            db.execute("ALTER TABLE documents ADD COLUMN engine TEXT NOT NULL DEFAULT 'native'")
+        if "bucket" not in columns:
+            db.execute("ALTER TABLE documents ADD COLUMN bucket TEXT NOT NULL DEFAULT ''")
         yield db
         db.commit()
     finally:

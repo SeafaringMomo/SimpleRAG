@@ -37,9 +37,13 @@ async def api_config():
     models = [{"name": m.name, "category": m.category, "api_style": m.api_style}
               for m in settings.models]
     from simplerag.parsing import mineru_client
+    from simplerag.services import engines
     return {"chat_model": get_setting("chat_model", settings.chat_model),
             "embedding_model": get_setting("embedding_model", settings.embedding_model),
-            "collection_name": settings.collection, "models": models,
+            "collection_name": settings.collection,
+            "default_engine": settings.default_engine,
+            "engines": engines.describe()["engines"],
+            "models": models,
             "upload_max_mb": settings.max_upload_mb,
             "mineru_configured": bool(settings.mineru_url),
             "mineru_extensions": sorted(mineru_client.mineru_supported_extensions()),

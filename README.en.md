@@ -85,7 +85,7 @@ simplerag/             the application package
   logging_config.py    logging
   core/                usage_store (SQLite ledger), model_registry, settings_store, object_store
   parsing/             document_parser (unified document schema), mineru_client
-  services/            embedding, documents, conversions, chat, lightrag_bridge / lightrag_engine / lightrag_ingest
+  services/            embedding, documents, conversions, chat, engines (engine storage map), lightrag_bridge / lightrag_engine / lightrag_ingest
   clients/             outbound adapters (later switched to the MCP gateway)
   api/                 app.py + routes/ split by domain
 rag_mcp/               MCP layer (separate package)
@@ -101,24 +101,46 @@ LightRAG/              upstream LightRAG source (editable install; not part of t
 
 ## Retrieval engines: native / LightRAG
 
-Two indexes coexist; `engine` on a request selects one, and neither reads the other's data.
+A document is indexed by exactly one engine, and that choice decides **both the
+chunker and all three storage locations**:
 
-| engine | indexing | storage |
-| --- | --- | --- |
-| `native` (default) | chunk → embed → workbench collection | Milvus `apptest_collection` |
-| `lightrag` | chunk → LLM entity/relation extraction → graph + vectors | LightRAG collections named per model, e.g. `chunks_bge_m3_1024d` |
+| engine | chunking | MinIO | Milvus | graph |
+| --- | --- | --- | --- | --- |
+| `native` (default) | workbench character chunker (`CHUNK_SIZE` / `CHUNK_OVERLAP`) | `MINIO_BUCKET` | `MILVUS_COLLECTION` | none |
+| `lightrag` | LightRAG token chunker (`LIGHTRAG_CHUNK_TOKEN_SIZE` / `LIGHTRAG_CHUNK_OVERLAP_SIZE`) | `MINIO_BUCKET_LIGHTRAG` | `<workspace>_chunks_<model>_<dim>d` and two more | Neo4j node label `<workspace>` |
 
 ```bash
+# choose the engine on upload
+curl -X POST localhost:8000/api/documents \
+  -F file=@a.pdf -F engine=lightrag -F chunk_size=900 -F chunk_overlap=120
+# choose it when indexing a conversion
+curl -X POST localhost:8000/api/conversions/<id>/index \
+  -H 'content-type: application/json' -d '{"chunk_size":900,"chunk_overlap":120,"engine":"lightrag"}'
 # query
 curl -X POST localhost:8000/api/chat -H 'content-type: application/json' \
   -d '{"message":"...","engine":"lightrag","lightrag_mode":"mix"}'
-# index configuration
-curl -X POST localhost:8000/api/lightrag/status
+# where each engine stores its data
+curl localhost:8000/api/engines
 ```
 
-Both engines call the same `model_registry`, so model selection and token accounting are shared. LightRAG names its collections `<namespace>_<model>_<dim>d`, so it never touches the workbench's own collection.
+`chunk_size` / `chunk_overlap` are **characters** and apply only to the native
+split; LightRAG chunks by token and has its own two keys, so neither value is
+mistaken for the other. The upload page, conversion-index page and chat page all
+expose the engine choice.
 
-`lightrag` is an optional extra: without it the native engine works as before and selecting `lightrag` returns 503. Install with:
+The documents table records `engine` and `bucket`: reindex reruns the original
+engine, delete cleans up the original engine (Milvus chunks for native,
+`adelete_by_doc_id` for LightRAG's chunks and graph contributions), and the
+original is removed from its own bucket. The same file uploaded under the two
+engines is not a duplicate — each gets its own index.
+
+Both engines call the same `model_registry`, so model selection and token
+accounting are shared. LightRAG names its collections
+`<workspace>_<namespace>_<model>_<dim>d`, which never equals the workbench's own
+collection.
+
+`lightrag` is an optional extra: without it the native engine works as before
+and selecting `lightrag` fails with an explicit message. Install with:
 
 ```bash
 uv pip install 'lightrag-hku>=1.5.9,<2'   # or uv sync --extra lightrag
@@ -128,10 +150,14 @@ Settings (`.env`):
 
 | Variable | Meaning |
 | --- | --- |
+| `DEFAULT_ENGINE` | Engine used when a request names none; `native` (default) or `lightrag` |
+| `MINIO_BUCKET` | Native engine's originals bucket |
+| `MINIO_BUCKET_LIGHTRAG` | LightRAG engine's originals bucket; empty means `<MINIO_BUCKET>-lightrag` |
 | `LIGHTRAG_VECTOR_STORAGE` | Empty uses LightRAG's default (nano-vectordb under `data/lightrag`); set `MilvusVectorDBStorage` to reuse the existing Milvus |
 | `LIGHTRAG_GRAPH_STORAGE` | Empty uses NetworkX (files under `data/lightrag`); set `Neo4JStorage` to write the knowledge graph into Neo4j |
-| `LIGHTRAG_WORKSPACE` | Data isolation namespace, also the collection / node-property prefix |
-| `LIGHTRAG_AUTO_INDEX` | `true` also writes every ingested document into LightRAG; default `false`, so indexing happens only when a request asks for it |
+| `LIGHTRAG_WORKSPACE` | Data isolation namespace, also the prefix of LightRAG's Milvus collections and Neo4j labels |
+| `LIGHTRAG_CHUNK_TOKEN_SIZE` / `LIGHTRAG_CHUNK_OVERLAP_SIZE` | LightRAG's token chunker limits |
+| `LIGHTRAG_AUTO_INDEX` | Legacy switch; only supplies the default engine when `DEFAULT_ENGINE` is unset |
 
 LightRAG reads a second set of keys itself (`config.py` does not), and their names
 differ from this project's: `NEO4J_USERNAME` (not `NEO4J_USER`), `MILVUS_DB_NAME`
@@ -140,7 +166,13 @@ differ from this project's: `NEO4J_USERNAME` (not `NEO4J_USER`), `MILVUS_DB_NAME
 
 Neo4j needs its driver installed: `uv pip install 'neo4j>=5,<7'`.
 
-**Ingest flow**: once the native path (MinIO original → split → embed → Milvus) has committed, `LIGHTRAG_AUTO_INDEX=true` or a request carrying `lightrag=true` sends the same already-parsed document through `simplerag/services/lightrag_ingest.py`, where LightRAG extracts entities and relations into the graph and vector stores. The file is not parsed twice. The upload endpoint takes a multipart `lightrag` field; the conversion-index endpoint takes a JSON `lightrag` field. A graph failure is recorded in `lightrag_error` and the step still completes: the vectors are already durable, and the graph is a rebuildable copy.
+**Ingest flow**: the original is written to the chosen engine's bucket, then the
+file is parsed once to plain text. The native engine runs
+"character chunk → embed → Milvus"; the LightRAG engine hands the text to
+LightRAG's token chunker, which extracts entities and relations into its own
+Milvus collections and Neo4j. The file is not parsed twice. A LightRAG failure
+marks the document `error` (the original is kept, so it can be rebuilt) instead
+of leaving a half-written index.
 
 Note that LightRAG indexing costs far more than the native path: every chunk makes one or more LLM extraction calls, so it suits documents that benefit from graph retrieval rather than bulk loading.
 

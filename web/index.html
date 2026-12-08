@@ -75,7 +75,17 @@
             <div style="max-width: 650px; margin: 16px auto; text-align: left">
               <div class="formrow">
                 <div>
-                  <label for="chunk-size">切分长度（字符）</label
+                  <label for="engine">切分方式</label>
+                  <select id="engine">
+                    <option value="native">SimpleRAG 原生切分</option>
+                    <option value="lightrag">LightRAG 图谱切分</option>
+                  </select>
+                </div>
+              </div>
+              <small id="engine-note" class="muted"></small>
+              <div class="formrow">
+                <div>
+                  <label for="chunk-size" id="chunk-size-label">切分长度（字符）</label
                   ><input
                     id="chunk-size"
                     type="number"
@@ -85,11 +95,12 @@
                   />
                 </div>
                 <div>
-                  <label for="chunk-overlap">切分重叠（字符）</label>
+                  <label for="chunk-overlap" id="chunk-overlap-label">切分重叠（字符）</label>
                   <input id="chunk-overlap" type="number" min="0" max="10000" value="120"/>
                 </div>
               </div>
-              <small>重叠长度须小于切分长度。参数按文档保存，已有文档可单独重建索引。</small>
+              <small>重叠长度须小于切分长度。参数按文档保存，已有文档可单独重建索引。
+                原生引擎按字符计数，LightRAG 按 token 计数，切换引擎时两个输入框会换成该引擎的单位与默认值。</small>
             </div>
             <div>
               <button class="primary" onclick="uploadFiles()">
@@ -127,11 +138,18 @@
           <h2>转换结果</h2>
           <div class="formrow" style="margin-bottom: 10px">
             <div>
-              <label for="convert-chunk-size">继续入库时的切分长度（字符）</label>
+              <label for="convert-engine">入库时的切分方式</label>
+              <select id="convert-engine">
+                <option value="native">SimpleRAG 原生切分</option>
+                <option value="lightrag">LightRAG 图谱切分</option>
+              </select>
+            </div>
+            <div>
+              <label for="convert-chunk-size" id="convert-chunk-size-label">继续入库时的切分长度（字符）</label>
               <input id="convert-chunk-size" type="number" min="100" max="20000" value="900" />
             </div>
             <div>
-              <label for="convert-chunk-overlap">切分重叠（字符）</label>
+              <label for="convert-chunk-overlap" id="convert-chunk-overlap-label">切分重叠（字符）</label>
               <input id="convert-chunk-overlap" type="number" min="0" max="10000" value="120" />
             </div>
           </div>
@@ -152,6 +170,24 @@
             (RAG)</label
           >
           <div class="formrow">
+            <div id="engine-wrap" style="display: none">
+              <label class="muted">检索引擎</label>
+              <select id="chat-engine">
+                <option value="native">SimpleRAG 原生</option>
+                <option value="lightrag">LightRAG 图谱</option>
+              </select>
+            </div>
+            <div id="lightrag-mode-wrap" style="display: none">
+              <label class="muted">图谱检索模式</label>
+              <select id="lightrag-mode">
+                <option value="mix">mix</option>
+                <option value="hybrid">hybrid</option>
+                <option value="local">local</option>
+                <option value="global">global</option>
+                <option value="naive">naive</option>
+              </select>
+            </div>
+          </div>
             <div>
               <label class="muted">Temperature</label
               ><input

@@ -26,6 +26,56 @@ async function loadConfig() {
   $('#embedding-model').innerHTML = embeds.map(x => `<option value="${esc(x.name)}">${esc(x.name)}</option>`).join('');
   $('#chat-model').value = modelConfig.chat_model;
   $('#embedding-model').value = modelConfig.embedding_model;
+  applyEngineDefaults(modelConfig);
+}
+
+// Fill the engine selectors and show where each engine stores the document,
+// so the choice reads as "which pipeline + which storage" rather than a toggle.
+function applyEngineDefaults(config) {
+  const engines = config.engines || [];
+  const opts = engines.map(e => `<option value="${esc(e.name)}">${esc(e.label)}</option>`).join('');
+  for (const id of ['#engine', '#convert-engine']) {
+    const el = $(id);
+    if (!el) continue;
+    el.innerHTML = opts;
+    el.value = config.default_engine || 'native';
+  }
+  if ($('#engine')) $('#engine').onchange = () => updateEngineNote();
+  if ($('#convert-engine')) $('#convert-engine').onchange = () => syncEngineFields('convert');
+  updateEngineNote();
+  syncEngineFields('convert');
+}
+
+function engineByName(name) {
+  return ((modelConfig && modelConfig.engines) || []).find(e => e.name === name);
+}
+
+// Keep the two chunk inputs labelled and populated in the selected engine's
+// unit: native counts characters, LightRAG counts tokens. Without this the
+// LightRAG request would carry the native field's default as a token count.
+function syncEngineFields(prefix) {
+  const isConvert = prefix === 'convert';
+  const engine = engineByName($(isConvert ? '#convert-engine' : '#engine').value);
+  if (!engine) return;
+  const unit = engine.chunk_unit === 'token' ? 'token' : '字符';
+  const size = $(isConvert ? '#convert-chunk-size' : '#chunk-size');
+  const overlap = $(isConvert ? '#convert-chunk-overlap' : '#chunk-overlap');
+  const sizeLabel = $(isConvert ? '#convert-chunk-size-label' : '#chunk-size-label');
+  const overlapLabel = $(isConvert ? '#convert-chunk-overlap-label' : '#chunk-overlap-label');
+  if (sizeLabel) sizeLabel.textContent = `切分长度（${unit}）`;
+  if (overlapLabel) overlapLabel.textContent = `切分重叠（${unit}）`;
+  if (size) size.value = engine.chunk_size;
+  if (overlap) overlap.value = engine.chunk_overlap;
+}
+
+function updateEngineNote() {
+  const engine = engineByName($('#engine').value);
+  const note = $('#engine-note');
+  if (!engine || !note) return;
+  note.textContent = `${engine.chunker} · MinIO bucket ${engine.minio_bucket} · `
+    + `Milvus ${engine.milvus_collection}`
+    + (engine.graph ? ` · ${engine.graph}` : '');
+  syncEngineFields('upload');
 }
 
 async function saveModels() {
@@ -135,6 +185,11 @@ async function loadUsage() {
   }
 }
 
+function engineLabel(name) {
+  const engine = engineByName(name || 'native');
+  return engine ? engine.label : (name || 'native');
+}
+
 async function loadDocuments() {
   try {
     const ds = await api('/api/documents');
@@ -143,11 +198,11 @@ async function loadDocuments() {
       `<div class="row">
         <div>
           <b>${esc(x.name)}</b>
-          <div class="muted">${x.chunks} 个片段 · ${esc(x.created_at)} · 切分 ${x.chunk_size} / 重叠 ${x.chunk_overlap} · BGE ${esc(x.embedding_model || '旧索引')} · ${esc(x.collection_name || '默认集合')}${x.error ? ' · ' + esc(x.error) : ''}</div>
+          <div class="muted">${x.chunks} 个片段 · ${esc(x.created_at)} · 切分 ${x.chunk_size} / 重叠 ${x.chunk_overlap} · BGE ${esc(x.embedding_model || '旧索引')} · 引擎 ${esc(engineLabel(x.engine))} · ${esc(x.collection_name || '默认集合')}${x.bucket ? ' · bucket ' + esc(x.bucket) : ''}${x.error ? ' · ' + esc(x.error) : ''}</div>
         </div>
         <div class="doc-actions">
           <span class="status ${x.status === 'ready' ? 'ready' : 'error'}">${esc(x.status)}</span>
-          <button onclick="reindexDoc('${esc(x.id)}',${x.chunk_size},${x.chunk_overlap})">重建</button>
+          <button onclick="reindexDoc('${esc(x.id)}',${x.chunk_size},${x.chunk_overlap},'${esc(x.engine || 'native')}')">重建</button>
           <button class="danger" onclick="deleteDoc('${esc(x.id)}')">删除</button>
         </div>
       </div>`
@@ -184,17 +239,22 @@ async function uploadFiles() {
   const files = $('#files').files;
   if (!files.length) return alert('请选择文件');
   const size = Number($('#chunk-size').value), overlap = Number($('#chunk-overlap').value);
-  if (size < 100 || overlap < 0 || overlap >= size) return alert('请检查切分参数：长度至少 100，重叠须小于长度');
+  const engine = $('#engine').value;
+  if (engine === 'native' && (size < 100 || overlap < 0 || overlap >= size)) {
+    return alert('请检查切分参数：长度至少 100，重叠须小于长度');
+  }
   const status = $('#upload-status');
   for (const file of files) {
-    status.textContent = `正在接收 ${file.name}…`;
+    status.textContent = `正在接收 ${file.name}（${engineByName(engine)?.label || engine}）…`;
     const form = new FormData();
     form.append('file', file);
     form.append('chunk_size', size);
     form.append('chunk_overlap', overlap);
+    form.append('engine', engine);
     try {
       const d = await api('/api/documents', { method: 'POST', body: form });
-      status.textContent = `任务 ${d.task_id} 已提交；Embedding=${d.embedding_model}，collection=${d.collection_name}`;
+      status.textContent = `任务 ${d.task_id} 已提交；引擎=${d.engine}，Embedding=${d.embedding_model}，`
+        + `collection=${d.collection_name}，bucket=${d.bucket}`;
     } catch (e) {
       status.textContent += ` 失败：${e.message}`;
     }
@@ -225,10 +285,13 @@ async function pollTasks() {
   }, 1200);
 }
 
-async function reindexDoc(id, size, overlap) {
-  const chunkSize = Number(prompt('新的切分长度（字符）', size));
+async function reindexDoc(id, size, overlap, engineName) {
+  // The stored chunk values are already in this document's engine's unit, so
+  // the prompt must name the right one instead of always saying 字符.
+  const unit = engineByName(engineName)?.chunk_unit === 'token' ? 'token' : '字符';
+  const chunkSize = Number(prompt(`新的切分长度（${unit}）`, size));
   if (!chunkSize) return;
-  const chunkOverlap = Number(prompt('新的切分重叠长度（字符）', overlap));
+  const chunkOverlap = Number(prompt(`新的切分重叠（${unit}）`, overlap));
   if (!Number.isFinite(chunkOverlap) || chunkOverlap >= chunkSize || chunkOverlap < 0) return alert('重叠长度必须小于切分长度且不能为负');
   try {
     await api(`/api/documents/${id}/reindex`, {
@@ -258,13 +321,16 @@ async function sendQuestion() {
   $('#chat-answer').textContent = '正在生成…';
   $('#chat-sources').innerHTML = '';
   const useRag = $('#use-rag').checked;
+  const engine = $('#chat-engine').value;
   const body = {
     message: q,
     use_rag: useRag,
+    engine,
     chat_model: $('#chat-model').value,
     embedding_model: $('#embedding-model').value
   };
-  if (useRag) body.top_k = Number($('#top-k').value);
+  if (engine === 'lightrag') body.lightrag_mode = $('#lightrag-mode').value;
+  if (useRag || engine === 'lightrag') body.top_k = Number($('#top-k').value);
   if ($('#temperature').value !== '') body.temperature = Number($('#temperature').value);
   if ($('#max-tokens').value) body.max_tokens = Number($('#max-tokens').value);
   try {
@@ -287,8 +353,20 @@ async function sendQuestion() {
 }
 
 $('#use-rag').addEventListener('change', () => {
-  $('#topk-wrap').style.display = $('#use-rag').checked ? 'block' : 'none';
+  const on = $('#use-rag').checked;
+  $('#topk-wrap').style.display = on ? 'block' : 'none';
+  $('#engine-wrap').style.display = on ? 'block' : 'none';
+  updateChatEngine();
 });
+
+$('#chat-engine').addEventListener('change', updateChatEngine);
+
+function updateChatEngine() {
+  const graph = $('#use-rag').checked && $('#chat-engine').value === 'lightrag';
+  $('#lightrag-mode-wrap').style.display = graph ? 'block' : 'none';
+  // A graph query always retrieves, so Top K must stay visible for it.
+  $('#topk-wrap').style.display = ($('#use-rag').checked || graph) ? 'block' : 'none';
+}
 
 /* ------------------------------------------------ 文档转换 (MinerU) */
 let convertPoll = null;
@@ -394,14 +472,18 @@ async function startConversions() {
 async function indexConversion(id) {
   const size = Number($('#convert-chunk-size').value);
   const overlap = Number($('#convert-chunk-overlap').value);
-  if (size < 100 || overlap < 0 || overlap >= size) return alert('请检查切分参数：长度至少 100，重叠须小于长度');
+  const engine = $('#convert-engine').value;
+  if (engine === 'native' && (size < 100 || overlap < 0 || overlap >= size)) {
+    return alert('请检查切分参数：长度至少 100，重叠须小于长度');
+  }
   try {
     const d = await api(`/api/conversions/${id}/index`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chunk_size: size, chunk_overlap: overlap })
+      body: JSON.stringify({ chunk_size: size, chunk_overlap: overlap, engine })
     });
-    $('#convert-status').textContent = `已提交入库任务 ${d.task_id}（Embedding=${d.embedding_model}）`;
+    $('#convert-status').textContent = `已提交入库任务 ${d.task_id}（引擎=${d.engine}，`
+      + `Embedding=${d.embedding_model}，bucket=${d.bucket}）`;
     await loadConversions();
     await loadIngestTasks();
     pollTasks();
@@ -497,7 +579,7 @@ function fillStorage(d) {
   $('#milvus-summary').textContent =
     `${d.milvus.uri} · 数据库 ${d.milvus.database || 'default'} · collection ${d.milvus.collection}`;
   $('#minio-summary').textContent =
-    `${d.minio.endpoint} · bucket ${d.minio.bucket}`;
+    `${d.minio.endpoint} · 原生 bucket ${d.minio.bucket} · LightRAG bucket ${d.minio.lightrag_bucket || '-'}`;
   $('#milvus-link').href = d.milvus.console_url;
   $('#milvus-link').textContent = `打开 Milvus 管理界面（${d.milvus.console_url}）→`;
   $('#minio-link').href = d.minio.console_url;

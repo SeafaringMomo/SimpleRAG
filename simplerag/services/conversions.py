@@ -141,18 +141,50 @@ def conversion_preview(conversion: dict, limit: int = 4000) -> dict:
             "page_count": (document.get("metadata") or {}).get("page_count", 0)}
 
 
+def mirror_conversion_artifacts(conversion: dict, bucket: str) -> None:
+    """Copy a conversion's original + JSON/Markdown into another bucket.
+
+    Used when a conversion is indexed by the LightRAG engine: that engine's
+    objects live in its own bucket, and the conversion artifacts must be there
+    too or the mirrored original would point at objects that do not exist.
+    Copies keep the original keys, so the document row's `object_key` remains
+    valid in the new bucket.
+    """
+    from simplerag.core import object_store
+    if bucket == settings.minio_bucket:
+        return
+    keys = [key for key in (conversion.get("object_key"), conversion.get("json_key"),
+                            conversion.get("md_key")) if key]
+    for key in keys:
+        try:
+            payload = object_store.get_bytes(key)
+            object_store.put_bytes(payload, key, _content_type_for(key), bucket)
+        except Exception as exc:
+            raise ValueError(f"could not mirror {key} into bucket {bucket}: {exc}") from exc
+
+
+def _content_type_for(key: str) -> str:
+    return mimetypes.guess_type(key)[0] or "application/octet-stream"
+
+
 def index_conversion(conversion_id: str, chunk_size: int, chunk_overlap: int,
                      *, task_id: str, embedding_model: str | None = None,
                      collection_name: str | None = None,
+                     engine: str | None = None,
                      lightrag: bool = False) -> dict:
     """Chunk + embed an already-converted document.
 
     The original file is not parsed again: the stored unified JSON is reused and
     the document row points at the stored original so reindex still works.
+    `engine` decides both the chunker and the storage targets (`lightrag=True`
+    is the older spelling of `engine="lightrag"`).
     """
     from simplerag.services.documents import ingest_document
+    from simplerag.services import engines
     from simplerag.core.usage_store import update_ingest_task
 
+    engine = (engines.ENGINE_LIGHTRAG
+              if lightrag else engines.normalize_engine(engine or settings.default_engine))
     conversion = get_conversion(conversion_id)
     if not conversion:
         raise KeyError(conversion_id)
@@ -165,24 +197,35 @@ def index_conversion(conversion_id: str, chunk_size: int, chunk_overlap: int,
     doc_id = uuid.uuid4().hex
     filename = conversion["filename"]
     object_key = conversion["object_key"] or original_object_key(conversion_id, filename)
+    target_bucket = engines.minio_bucket(engine)
+    target_collection = collection_name or engines.collection_name(engine)
+    # The LightRAG engine keeps its objects in its own bucket, so the
+    # conversion's original and artifacts are copied there before indexing.
+    if engine == engines.ENGINE_LIGHTRAG:
+        mirror_conversion_artifacts(conversion | {"object_key": object_key}, target_bucket)
     # Re-indexing the same conversion replaces the previous document row + vectors.
     # The original object is shared with the conversion, so it must not be removed.
     if conversion.get("document_id"):
-        from simplerag.services.embedding import delete_document_vectors
         old_id = conversion["document_id"]
         with connection() as db:
-            old = db.execute("SELECT object_key,collection_name FROM documents WHERE id=?",
+            old = db.execute("SELECT object_key,engine,collection_name,bucket FROM documents WHERE id=?",
                              (old_id,)).fetchone()
         if old:
             try:
-                delete_document_vectors(old_id, old["collection_name"] or settings.collection)
+                if engines.document_engine(old) == engines.ENGINE_LIGHTRAG:
+                    from simplerag.services import lightrag_ingest
+                    lightrag_ingest.delete_document(old_id)
+                else:
+                    from simplerag.services.embedding import delete_document_vectors
+                    delete_document_vectors(old_id, old["collection_name"] or settings.collection)
             except Exception as exc:
                 logger.warning("Old conversion vectors not removed doc_id=%s error=%s", old_id, exc)
             old_key = old["object_key"] or ""
             if old_key and old_key != object_key:
                 from simplerag.core.object_store import remove_file
                 try:
-                    remove_file(old_key)
+                    remove_file(old_key, old["bucket"] or engines.minio_bucket(
+                        engines.document_engine(old)))
                 except Exception as exc:
                     logger.warning("Old document object not removed key=%s error=%s", old_key, exc)
             with connection() as db:
@@ -191,23 +234,24 @@ def index_conversion(conversion_id: str, chunk_size: int, chunk_overlap: int,
     now = datetime.now(timezone.utc).isoformat()
     with connection() as db:
         db.execute(
-            "INSERT INTO documents(id,name,object_key,sha256,status,created_at,chunk_size,chunk_overlap,embedding_model,collection_name) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO documents(id,name,object_key,sha256,status,created_at,chunk_size,chunk_overlap,embedding_model,collection_name,engine,bucket) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (doc_id, filename, object_key, conversion["sha256"] or "", "processing", now,
              chunk_size, chunk_overlap, embedding_model or settings.embedding_model,
-             collection_name or settings.collection))
+             target_collection, engine, target_bucket))
     update_conversion(conversion_id, status="indexing", stage="indexing",
                       message="正在切分并写入向量库", document_id=doc_id)
     update_ingest_task(task_id, "upload", "completed",
                        f"复用已转换文档，大小 {conversion.get('char_count', 0)} 字符")
-    update_ingest_task(task_id, "minio", "completed", "原文件已位于 MinIO")
+    update_ingest_task(task_id, "minio", "completed",
+                       f"原文件已位于 MinIO（bucket {target_bucket}）")
     try:
         result = ingest_document(doc_id=doc_id, filename=filename, path=None, raw=None,
                                  content_type=mimetypes.guess_type(filename)[0] or "application/octet-stream",
                                  document=document, chunk_size=chunk_size,
                                  chunk_overlap=chunk_overlap, task_id=task_id,
                                  embedding_model=embedding_model,
-                                 collection_name=collection_name, lightrag=lightrag)
+                                 collection_name=collection_name, engine=engine)
     except Exception as exc:
         with connection() as db:
             db.execute("UPDATE documents SET status='error',error=? WHERE id=?",
@@ -228,17 +272,23 @@ def index_conversion(conversion_id: str, chunk_size: int, chunk_overlap: int,
 
 def delete_conversion(conversion_id: str) -> None:
     """Remove the conversion record and its stored artifacts (not indexed vectors)."""
+    from simplerag.services import engines
     conversion = get_conversion(conversion_id)
     if not conversion:
         raise KeyError(conversion_id)
     from simplerag.core import object_store
+    buckets = [settings.minio_bucket, engines.lightrag_bucket()]
     for key in (conversion.get("object_key"), conversion.get("json_key"),
                 conversion.get("md_key")):
         if not key:
             continue
-        try:
-            object_store.remove_file(key)
-        except Exception as exc:
-            logger.warning("Conversion artifact removal failed key=%s error=%s", key, exc)
+        for bucket in dict.fromkeys(buckets):
+            try:
+                object_store.remove_file(key, bucket)
+            except Exception as exc:
+                # A key only exists in the bucket of the engine that used it;
+                # a missing object in the other bucket is expected.
+                logger.debug("Conversion artifact removal skipped key=%s bucket=%s error=%s",
+                             key, bucket, exc)
     from simplerag.core.usage_store import delete_conversion as _delete
     _delete(conversion_id)

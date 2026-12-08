@@ -58,8 +58,15 @@ Optional extras: `uv sync --extra mcp`, `uv sync --extra lightrag`,
 **Two engines, one model layer.** `simplerag/services/lightrag_bridge.py` adapts
 the workbench `model_registry` to LightRAG's `llm_model_func` / `EmbeddingFunc`
 contracts, so model selection and token accounting stay single-sourced. LightRAG
-names its Milvus collections `<namespace>_<model>_<dim>d` and therefore never
-reads or writes the workbench's own collection.
+names its Milvus collections `<workspace>_<namespace>_<model>_<dim>d` and therefore
+never reads or writes the workbench's own collection.
+
+**Engines are exclusive, not layered.** `simplerag/services/engines.py` owns the
+engine → storage map: `native` writes `MINIO_BUCKET` + `MILVUS_COLLECTION`,
+`lightrag` writes `MINIO_BUCKET_LIGHTRAG` + LightRAG's collections + Neo4j. Ingest,
+reindex and delete all branch on the `engine` column of the document row, and the
+workbench chunk sizes are characters while LightRAG's are tokens — never copy one
+into the other.
 
 **LightRAG is asynchronous, the service layer is synchronous.** `LightRAGEngine`
 owns one event-loop thread and submits coroutines to it with
@@ -86,7 +93,8 @@ tokens in `data/mcp_oauth.sqlite3` and its audit trail in
 must be updated whenever a knob is added. Key groups: server (HOST/PORT/CORS),
 models (`CHAT_MODEL`, `EMBEDDING_MODEL`, `MODELS`), chunking, storage (Milvus /
 MinIO), MCP (`MCP_AUTH_MODE`, `MCP_DEV_TOKEN`, `MCP_ADMIN_PASSWORD`,
-`MCP_GATEWAY_PORT`), LightRAG (`LIGHTRAG_VECTOR_STORAGE`, `LIGHTRAG_WORKSPACE`).
+`MCP_GATEWAY_PORT`), LightRAG (`LIGHTRAG_VECTOR_STORAGE`, `LIGHTRAG_WORKSPACE`,
+`LIGHTRAG_CHUNK_TOKEN_SIZE`, `MINIO_BUCKET_LIGHTRAG`, `DEFAULT_ENGINE`).
 
 `MODELS` lists what the picker offers; the configured `CHAT_MODEL` /
 `EMBEDDING_MODEL` are always added back to it, because a default missing from

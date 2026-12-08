@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 from simplerag.config import settings
 from simplerag.core.usage_store import get_setting, set_settings
+from simplerag.services.engines import lightrag_bucket
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +115,9 @@ def current() -> dict:
                    "console_port": settings.milvus_console_port},
         "minio": {"host": minio_host(), "port": minio_port(),
                   "endpoint": minio_endpoint(), "bucket": settings.minio_bucket,
+                  # The LightRAG engine's own bucket; the UI shows both so an
+                  # operator can see the two stores are separate.
+                  "lightrag_bucket": lightrag_bucket(),
                   "console_url": minio_console_url(),
                   "console_port": settings.minio_console_port,
                   "secure": settings.minio_secure},
@@ -182,13 +186,13 @@ def minio_client(probe: bool = False):
                  secret_key=settings.minio_secret_key, secure=settings.minio_secure, **kwargs)
 
 
-def ensure_bucket(store=None, probe: bool = False):
-    """Return a MinIO client whose configured bucket exists."""
+def ensure_bucket(store=None, probe: bool = False, bucket: str | None = None):
+    """Return a MinIO client whose bucket exists (created when missing)."""
     store = store or minio_client(probe=probe)
-    if not store.bucket_exists(settings.minio_bucket):
-        store.make_bucket(settings.minio_bucket)
-        logger.info("MinIO bucket created name=%s endpoint=%s",
-                    settings.minio_bucket, minio_endpoint())
+    name = bucket or settings.minio_bucket
+    if not store.bucket_exists(name):
+        store.make_bucket(name)
+        logger.info("MinIO bucket created name=%s endpoint=%s", name, minio_endpoint())
     return store
 
 

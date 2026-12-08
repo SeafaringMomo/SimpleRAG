@@ -36,36 +36,42 @@ def _direct_client():
 
 
 # --------------------------------------------------------------------- API
-def ensure_bucket():
+def ensure_bucket(bucket: str | None = None):
     """Create the bucket when missing; returns the client (direct) or its name."""
+    bucket = bucket or settings.minio_bucket
     if storage_mode() == "gateway":
-        return _gateway().ensure_bucket()
+        return _gateway().ensure_bucket(bucket)
     from simplerag.core.settings_store import ensure_bucket as _ensure
-    return _ensure()
+    return _ensure(bucket=bucket)
 
 
-def put_bytes(data: bytes, object_name: str, content_type: str) -> str:
+def put_bytes(data: bytes, object_name: str, content_type: str,
+              bucket: str | None = None) -> str:
+    bucket = bucket or settings.minio_bucket
     if storage_mode() == "gateway":
-        return _gateway().put_bytes(object_name, data, content_type)
-    store = ensure_bucket()
+        return _gateway().put_bytes(object_name, data, content_type, bucket)
     import io
-    store.put_object(settings.minio_bucket, object_name, io.BytesIO(data),
+    store = ensure_bucket(bucket)
+    store.put_object(bucket, object_name, io.BytesIO(data),
                      length=len(data), content_type=content_type)
     return object_name
 
 
-def put_file(path: str, object_name: str, content_type: str) -> str:
+def put_file(path: str, object_name: str, content_type: str,
+             bucket: str | None = None) -> str:
+    bucket = bucket or settings.minio_bucket
     if storage_mode() == "gateway":
-        return _gateway().put_file(path, object_name, content_type)
-    store = ensure_bucket()
-    store.fput_object(settings.minio_bucket, object_name, path, content_type=content_type)
+        return _gateway().put_file(path, object_name, content_type, bucket)
+    store = ensure_bucket(bucket)
+    store.fput_object(bucket, object_name, path, content_type=content_type)
     return object_name
 
 
-def get_bytes(object_name: str) -> bytes:
+def get_bytes(object_name: str, bucket: str | None = None) -> bytes:
+    bucket = bucket or settings.minio_bucket
     if storage_mode() == "gateway":
-        return _gateway().get_bytes(object_name)
-    response = _direct_client().get_object(settings.minio_bucket, object_name)
+        return _gateway().get_bytes(object_name, bucket)
+    response = _direct_client().get_object(bucket, object_name)
     try:
         return response.read()
     finally:
@@ -73,13 +79,14 @@ def get_bytes(object_name: str) -> bytes:
         response.release_conn()
 
 
-def remove_file(object_name: str) -> None:
+def remove_file(object_name: str, bucket: str | None = None) -> None:
     if not object_name:
         return
+    bucket = bucket or settings.minio_bucket
     if storage_mode() == "gateway":
-        _gateway().remove(object_name)
+        _gateway().remove(object_name, bucket)
         return
-    _direct_client().remove_object(settings.minio_bucket, object_name)
+    _direct_client().remove_object(bucket, object_name)
 
 
 def client():

@@ -110,6 +110,9 @@ async def lightrag_status():
         "embedding_dim": binding.embedding_dim,
         "vector_storage": engine.vector_storage or "default",
         "working_dir": str(engine.working_dir),
+        "workspace": engine.workspace,
+        "collections": engine.collection_names(),
+        "graph_storage": engine.graph_storage or "default",
     }}
 
 

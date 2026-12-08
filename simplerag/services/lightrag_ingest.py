@@ -1,19 +1,18 @@
-"""Feed a converted document into the LightRAG graph index.
+"""Feed a document into the LightRAG graph index.
 
-The native pipeline (chunk → embed → Milvus) and LightRAG's pipeline (chunk →
-extract entities/relations → graph + vectors) are separate indexes over the same
-source text. This module is the LightRAG side of ingestion; it reuses the
-already-parsed unified document so no file is parsed twice.
+The native pipeline (workbench chunker → embed → Milvus) and LightRAG's
+pipeline (token chunker → extract entities/relations → graph + vectors) are
+alternatives, not layers: a document is indexed by exactly one of them, and
+choosing LightRAG sends it to LightRAG's own MinIO bucket, Milvus collections
+and graph namespace. This module is the LightRAG side of ingestion; it reuses
+the already-parsed unified document so no file is parsed twice.
 
 Indexing is slow compared with the native path — every chunk costs one or more
-LLM extraction calls — so it is meant for documents where graph retrieval pays
-off rather than for bulk loading. It is therefore opt-in per document
-(`LIGHTRAG_AUTO_INDEX`), never a silent second pass over every upload.
+LLM extraction calls — so it is a deliberate per-document choice.
 """
 from __future__ import annotations
 
 import logging
-import os
 from typing import Callable
 
 from simplerag.config import settings
@@ -27,12 +26,26 @@ class LightRAGIngestError(RuntimeError):
     """Indexing failed in a way the caller should surface (bad document, engine down)."""
 
 
+def require_lightrag() -> None:
+    """Fail early when the engine was chosen but its optional extra is absent."""
+    if not is_lightrag_available():
+        raise LightRAGIngestError(
+            "LightRAG is not installed; install the `lightrag` extra or index "
+            "this document with the SimpleRAG engine")
+
+
 def index_document_lightrag(doc_id: str, filename: str, document: dict,
-                            *, progress: Callable[[str, str], None] | None = None) -> dict:
+                            *, chunk_token_size: int | None = None,
+                            chunk_overlap_token_size: int | None = None,
+                            progress: Callable[[str, str], None] | None = None) -> dict:
     """Index one unified document into LightRAG.
 
-    `progress(step, message)` is forwarded to the ingest task runner so the UI
-    shows the same six-stage progress as the native path.
+    The text goes through LightRAG's own token chunker, which is the point of
+    choosing this engine: `chunk_token_size` / `chunk_overlap_token_size` are
+    **token** counts (defaults from `LIGHTRAG_CHUNK_TOKEN_SIZE`), unlike the
+    workbench's character chunker. `progress(step, message)` is forwarded to the
+    ingest task runner so the UI shows the same six-stage progress as the
+    native path.
     """
     text = document_text(document).strip()
     if not text:
@@ -44,9 +57,14 @@ def index_document_lightrag(doc_id: str, filename: str, document: dict,
         logger.info("LightRAG ingest doc_id=%s step=%s %s", doc_id, step, message)
 
     engine = lightrag_engine.get_engine()
+    token_size = int(chunk_token_size or settings.lightrag_chunk_token_size)
+    overlap = int(chunk_overlap_token_size
+                  if chunk_overlap_token_size is not None
+                  else settings.lightrag_chunk_overlap_token_size)
     try:
         report("lightrag", f"正在通过 LightRAG 抽取实体与关系（{len(text)} 字符）")
-        engine.insert(text, ids=[doc_id], file_paths=[filename])
+        with engine.chunk_limits(token_size, overlap):
+            engine.insert(text, ids=[doc_id], file_paths=[filename])
     except lightrag_engine.LightRAGUnavailable as exc:
         raise LightRAGIngestError(str(exc)) from exc
     except Exception as exc:
@@ -54,47 +72,35 @@ def index_document_lightrag(doc_id: str, filename: str, document: dict,
     report("lightrag", "LightRAG 图谱与向量已写入")
 
     binding = engine.binding
+    status = engine.document_status(doc_id) or {}
+    collections = engine.collection_names()
     return {
         "id": doc_id,
         "name": filename,
         "engine": "lightrag",
         "status": "ready",
-        "chunks": int((document.get("metadata") or {}).get("block_count", 0) or 0),
+        "chunks": int(status.get("chunks_count") or 0),
         "chars": len(text),
+        # The token limits actually applied to this document (the ingest row
+        # records these, since the column is shared with the native engine).
+        "chunk_token_size": token_size,
+        "chunk_overlap_token_size": int(overlap),
         "embedding_model": binding.embedding_model,
         "vector_storage": engine.vector_storage or "default",
+        "workspace": engine.workspace,
+        "collection": collections.get("chunks", ""),
     }
 
 
-def auto_index_enabled() -> bool:
-    """Whether an upload is also fed to LightRAG without being asked.
-
-    Off by default: extraction costs one or more LLM calls per chunk, so an
-    always-on second index would multiply the cost of every upload.
-    """
-    return os.getenv("LIGHTRAG_AUTO_INDEX", "false").strip().lower() in {
-        "1", "true", "yes", "on"}
-
-
-def index_if_configured(doc_id: str, filename: str, document: dict,
-                        *, requested: bool = False,
-                        progress: Callable[[str, str], None] | None = None) -> dict | None:
-    """Index into LightRAG when asked or when auto-indexing is on.
-
-    Returns the result, or `None` when the document was not indexed. Failures
-    are raised as `LightRAGIngestError`; the caller decides whether that fails
-    the ingest or is recorded as a warning — the native index is already durable
-    at this point, so losing the graph copy is recoverable by re-indexing.
-    """
-    if not (requested or auto_index_enabled()):
-        return None
-    if not is_lightrag_available():
-        if requested:
-            raise LightRAGIngestError(
-                "LightRAG is not installed; install the `lightrag` extra")
-        logger.warning("LightRAG auto-index skipped doc_id=%s: package not installed", doc_id)
-        return None
-    return index_document_lightrag(doc_id, filename, document, progress=progress)
+def delete_document(doc_id: str) -> dict:
+    """Remove a document's chunks and graph contributions from LightRAG."""
+    engine = lightrag_engine.get_engine()
+    try:
+        return engine.delete_document(doc_id)
+    except lightrag_engine.LightRAGUnavailable:
+        raise
+    except Exception as exc:
+        raise LightRAGIngestError(f"LightRAG deletion failed: {exc}") from exc
 
 
 def is_lightrag_available() -> bool:
@@ -108,9 +114,17 @@ def is_lightrag_available() -> bool:
 
 def engine_settings() -> dict:
     """What the UI needs to describe the LightRAG index."""
+    from simplerag.services import engines
     return {
         "available": is_lightrag_available(),
         "vector_storage": settings.lightrag_vector_storage or "default",
-        "workspace": settings.lightrag_workspace or "",
+        "workspace": engines.lightrag_workspace() or "",
+        "minio_bucket": engines.lightrag_bucket(),
+        "collections": {namespace: engines.lightrag_collection(
+                            namespace, model=settings.embedding_model,
+                            dim=settings.embedding_dimension or None)
+                        for namespace in ("chunks", "entities", "relationships")},
+        "chunk_token_size": settings.lightrag_chunk_token_size,
+        "chunk_overlap_token_size": settings.lightrag_chunk_overlap_token_size,
         "working_dir": str(lightrag_engine.lightrag_working_dir()),
     }

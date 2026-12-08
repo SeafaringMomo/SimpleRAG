@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Coroutine
 
@@ -49,13 +50,17 @@ class LightRAGEngine:
 
     def __init__(self, working_dir: Path | None = None,
                  binding: LightRAGModelBinding | None = None,
-                 *, workspace: str = "",
+                 *, workspace: str | None = None,
                  vector_storage: str | None = None,
                  vector_storage_kwargs: dict[str, Any] | None = None,
                  graph_storage: str | None = None,
                  graph_storage_kwargs: dict[str, Any] | None = None):
+        from simplerag.services import engines
         self.working_dir = Path(working_dir or lightrag_working_dir())
-        self.workspace = workspace
+        # `None` means "use LIGHTRAG_WORKSPACE"; an explicit "" still means
+        # LightRAG's shared namespace, so an override is distinguishable from
+        # the default.
+        self.workspace = engines.lightrag_workspace() if workspace is None else workspace
         self.vector_storage = vector_storage or settings.lightrag_vector_storage
         self.vector_storage_kwargs = dict(vector_storage_kwargs or {})
         self.graph_storage = graph_storage or settings.lightrag_graph_storage
@@ -91,6 +96,10 @@ class LightRAGEngine:
                 "working_dir": str(self.working_dir),
                 "llm_model_func": binding.llm_model_func,
                 "embedding_func": binding.embedding_func,
+                # Token counts, not characters: LightRAG must not inherit the
+                # native engine's character limits from CHUNK_SIZE.
+                "chunk_token_size": int(settings.lightrag_chunk_token_size),
+                "chunk_overlap_token_size": int(settings.lightrag_chunk_overlap_token_size),
             }
             if self.workspace:
                 kwargs["workspace"] = self.workspace
@@ -174,8 +183,64 @@ class LightRAGEngine:
     # ------------------------------------------------------------------ API
     def insert(self, content: str | list[str], *, ids: list[str] | None = None,
                file_paths: list[str] | None = None) -> Any:
-        """Index text into the graph + vector stores."""
+        """Index text into the graph + vector stores.
+
+        LightRAG splits the text with its own token chunker (configured by
+        `CHUNK_SIZE` / `CHUNK_OVERLAP_SIZE` and the F-strategy env vars), which
+        is what makes it a distinct *splitting method* from the workbench's
+        character chunker.
+        """
         return self._run(self.rag.ainsert(content, ids=ids, file_paths=file_paths))
+
+    def delete_document(self, doc_id: str) -> dict:
+        """Remove one document, its chunks and its graph contributions."""
+        result = self._run(self.rag.adelete_by_doc_id(doc_id))
+        return {"status": getattr(result, "status", ""),
+                "message": getattr(result, "message", ""),
+                "doc_id": getattr(result, "doc_id", doc_id)}
+
+    def document_status(self, doc_id: str) -> dict | None:
+        """The LightRAG doc_status row for `doc_id`, if it exists."""
+        async def fetch() -> dict | None:
+            return await self.rag.doc_status.get_by_id(doc_id)
+        return self._run(fetch())
+
+    def collection_names(self) -> dict[str, str]:
+        """The Milvus collections this workspace writes, when Milvus is used."""
+        from simplerag.services import engines
+        if "Milvus" not in (self.vector_storage or ""):
+            return {}
+        binding = self.binding
+        return {namespace: engines.lightrag_collection(
+                    namespace, model=binding.embedding_model, dim=binding.embedding_dim)
+                for namespace in ("chunks", "entities", "relationships")}
+
+    @contextmanager
+    def chunk_limits(self, chunk_token_size: int, chunk_overlap_token_size: int):
+        """Temporarily change the chunker used by subsequently inserted docs.
+
+        LightRAG snapshots the chunker config per document at enqueue time; the
+        live `addon_params['chunker']` is what a new document reads, so it is
+        mutated for the duration and restored afterwards. Values are tokens —
+        LightRAG's chunker is token-based, unlike the workbench's.
+        """
+        chunker = self.rag.addon_params["chunker"]
+        top = chunker.get("chunk_token_size")
+        fixed = chunker.setdefault("fixed_token", {})
+        overlap = fixed.get("chunk_overlap_token_size")
+        chunker["chunk_token_size"] = int(chunk_token_size)
+        fixed["chunk_overlap_token_size"] = int(chunk_overlap_token_size)
+        try:
+            yield
+        finally:
+            if top is None:
+                chunker.pop("chunk_token_size", None)
+            else:
+                chunker["chunk_token_size"] = top
+            if overlap is None:
+                fixed.pop("chunk_overlap_token_size", None)
+            else:
+                fixed["chunk_overlap_token_size"] = overlap
 
     def query(self, question: str, *, mode: str = "mix", top_k: int = 60,
               chunk_top_k: int = 20, stream: bool = False,
@@ -203,6 +268,7 @@ class LightRAGEngine:
             "embedding_dim": self.binding.embedding_dim,
             "vector_storage": self.vector_storage or "default",
             "graph_storage": self.graph_storage or "default",
+            "collections": self.collection_names(),
         }
 
 

@@ -1,0 +1,308 @@
+"""Engine isolation: a document belongs to exactly one engine's storage.
+
+Choosing `lightrag` must not write the workbench Milvus collection or the
+workbench bucket, and choosing `native` must not touch LightRAG at all. These
+pin the mapping and the ingest branches; LightRAG itself is stubbed.
+"""
+from __future__ import annotations
+
+import pytest
+
+from types import SimpleNamespace
+
+import pytest
+
+from simplerag.services import documents, engines, lightrag_ingest
+
+
+DOCUMENT = {"source": {"converter": "test"}, "metadata": {"page_count": 1},
+            "pages": [{"page_idx": 0, "blocks": [{"type": "text", "text": "Body."}]}],
+            "markdown": "Body."}
+
+
+class RecordingConnection:
+    """A `connection()` stand-in that records executed statements."""
+
+    statements: list[tuple] = []
+
+    def __enter__(self):
+        def execute(sql, params=()):
+            RecordingConnection.statements.append((sql, params))
+            return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [])
+        return SimpleNamespace(execute=execute)
+
+    def __exit__(self, *exc):
+        return False
+
+
+@pytest.fixture()
+def record_db(monkeypatch):
+    RecordingConnection.statements = []
+    monkeypatch.setattr(documents, "connection", lambda: RecordingConnection())
+    return RecordingConnection.statements
+
+
+@pytest.fixture()
+def native_stubs(monkeypatch):
+    """Stubs for the native Milvus/embedding path; record what was called."""
+    calls: dict[str, list] = {"put_file": [], "insert_chunks": [], "embed": []}
+    monkeypatch.setattr(documents, "put_file",
+                        lambda *a, **k: calls["put_file"].append(a))
+    monkeypatch.setattr(documents, "ensure_collection", lambda *a, **k: False)
+    monkeypatch.setattr(documents, "insert_chunks", lambda *a, **k: calls["insert_chunks"].append(a) or 2)
+    import simplerag.core.model_registry as registry_module
+    monkeypatch.setattr(registry_module.registry, "embed",
+                        lambda texts, model=None: calls["embed"].append(texts) or [[0.1, 0.2] for _ in texts])
+    import simplerag.core.settings_store as store_module
+    monkeypatch.setattr(store_module, "milvus_client",
+                        lambda: SimpleNamespace(load_collection=lambda *a, **k: None))
+    return calls
+
+
+@pytest.fixture()
+def lightrag_stubs(monkeypatch):
+    calls: list[dict] = []
+
+    def fake_index(doc_id, filename, document, *, chunk_token_size=None,
+                   chunk_overlap_token_size=None, progress=None):
+        calls.append({"doc_id": doc_id, "filename": filename,
+                      "chunk_token_size": chunk_token_size,
+                      "chunk_overlap_token_size": chunk_overlap_token_size})
+        if progress:
+            progress("lightrag", "stubbed")
+        return {"id": doc_id, "chunks": 3, "collection": "ws_chunks_m_3d",
+                "chunk_token_size": chunk_token_size,
+                "chunk_overlap_token_size": chunk_overlap_token_size}
+
+    monkeypatch.setattr(lightrag_ingest, "require_lightrag", lambda: None)
+    monkeypatch.setattr(lightrag_ingest, "index_document_lightrag", fake_index)
+    return calls
+
+
+# ------------------------------------------------------------ name mapping
+def test_native_engine_uses_the_workbench_stores(monkeypatch) -> None:
+    monkeypatch.setattr(engines, "settings",
+                        SimpleNamespace(minio_bucket="bucket1", collection="native_coll",
+                                        lightrag_minio_bucket="bucket2",
+                                        lightrag_workspace="ws", embedding_model="m",
+                                        embedding_dimension=3))
+
+    assert engines.minio_bucket("native") == "bucket1"
+    assert engines.collection_name("native") == "native_coll"
+
+
+def test_lightrag_engine_uses_its_own_bucket_and_collection(monkeypatch) -> None:
+    monkeypatch.setattr(engines, "settings",
+                        SimpleNamespace(minio_bucket="bucket1", collection="native_coll",
+                                        lightrag_minio_bucket="bucket2",
+                                        lightrag_workspace="ws", embedding_model="m",
+                                        embedding_dimension=3))
+
+    assert engines.minio_bucket("lightrag") == "bucket2"
+    assert engines.collection_name("lightrag") == "ws_chunks_m_3d"
+
+
+def test_lightrag_bucket_defaults_to_a_derived_name(monkeypatch) -> None:
+    monkeypatch.setattr(engines, "settings",
+                        SimpleNamespace(minio_bucket="bucket1", lightrag_minio_bucket=""))
+    assert engines.lightrag_bucket() == "bucket1-lightrag"
+
+
+def test_unknown_engine_is_rejected() -> None:
+    with pytest.raises(engines.EngineError):
+        engines.normalize_engine("neo4j")
+
+
+def test_a_legacy_row_without_engine_is_native() -> None:
+    assert engines.document_engine({"id": "d1"}) == "native"
+    assert engines.document_engine({"engine": ""}) == "native"
+    assert engines.document_engine({"engine": "lightrag"}) == "lightrag"
+
+
+def test_a_bad_workspace_is_rejected(monkeypatch) -> None:
+    monkeypatch.setattr(engines, "settings",
+                        SimpleNamespace(lightrag_workspace="../escape"))
+    with pytest.raises(engines.EngineError, match="path component"):
+        engines.lightrag_workspace()
+
+
+# ------------------------------------------------------------ native branch
+def test_native_ingest_never_touches_lightrag(native_stubs, lightrag_stubs, record_db) -> None:
+    result = documents.ingest_document(
+        doc_id="doc1", filename="a.txt", path="/tmp/a.txt", raw=b"body",
+        content_type="text/plain", document=DOCUMENT,
+        chunk_size=200, chunk_overlap=0, engine="native")
+
+    assert result["engine"] == "native"
+    assert lightrag_stubs == []
+    assert native_stubs["insert_chunks"], "native must write its own vectors"
+
+
+# ---------------------------------------------------------- lightrag branch
+def test_lightrag_ingest_writes_only_lightrag_stores(native_stubs, lightrag_stubs, record_db) -> None:
+    result = documents.ingest_document(
+        doc_id="doc1", filename="a.txt", path="/tmp/a.txt", raw=b"body",
+        content_type="text/plain", document=DOCUMENT,
+        chunk_size=200, chunk_overlap=0, engine="lightrag")
+
+    assert result["engine"] == "lightrag"
+    assert result["collection_name"] == "ws_chunks_m_3d"
+    # The request's chunk limits are token counts for this engine, not the
+    # workbench's character counts, and they reach LightRAG's chunker.
+    assert lightrag_stubs == [{"doc_id": "doc1", "filename": "a.txt",
+                               "chunk_token_size": 200,
+                               "chunk_overlap_token_size": 0}]
+    # No native embedding or chunk write happened: the engines are exclusive.
+    assert native_stubs["embed"] == []
+    assert native_stubs["insert_chunks"] == []
+    # The original goes to the LightRAG bucket, not the native one.
+    bucket = native_stubs["put_file"][0][3]
+    assert bucket == engines.minio_bucket("lightrag")
+
+
+def test_lightrag_ingest_records_engine_and_bucket(native_stubs, lightrag_stubs, record_db) -> None:
+    documents.ingest_document(
+        doc_id="doc1", filename="a.txt", path="/tmp/a.txt", raw=b"body",
+        content_type="text/plain", document=DOCUMENT,
+        chunk_size=200, chunk_overlap=0, engine="lightrag")
+
+    update = next(sql for sql, _ in record_db if sql.startswith("UPDATE documents"))
+    assert "engine=?" in update and "bucket=?" in update
+
+
+def test_a_lightrag_failure_marks_the_document_failed(native_stubs, monkeypatch, record_db) -> None:
+    monkeypatch.setattr(lightrag_ingest, "require_lightrag", lambda: None)
+    monkeypatch.setattr(lightrag_ingest, "index_document_lightrag",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("LLM down")))
+
+    with pytest.raises(RuntimeError, match="LLM down"):
+        documents.ingest_document(
+            doc_id="doc1", filename="a.txt", path="/tmp/a.txt", raw=b"body",
+            content_type="text/plain", document=DOCUMENT,
+            chunk_size=200, chunk_overlap=0, engine="lightrag")
+
+    error_update = next(params for sql, params in record_db
+                        if sql.startswith("UPDATE documents") and "status='error'" in sql)
+    assert "LLM down" in error_update[1]
+
+
+def test_choosing_lightrag_without_the_package_fails_loudly(monkeypatch) -> None:
+    monkeypatch.setattr(lightrag_ingest, "is_lightrag_available", lambda: False)
+    with pytest.raises(lightrag_ingest.LightRAGIngestError, match="not installed"):
+        lightrag_ingest.require_lightrag()
+
+
+# ---------------------------------------------------------- ingest defaults
+def test_ingest_stores_the_engine_on_a_new_row(native_stubs, lightrag_stubs, record_db, monkeypatch) -> None:
+    monkeypatch.setattr(documents, "ingest_document",
+                        lambda **kwargs: {"id": kwargs["doc_id"], "engine": kwargs["engine"]})
+
+    documents.ingest("/tmp/a.txt", "a.txt", b"body", "text/plain",
+                     chunk_size=200, chunk_overlap=0, engine="lightrag")
+
+    insert = next(params for sql, params in record_db if sql.startswith("INSERT INTO documents"))
+    assert "lightrag" in insert
+    assert engines.minio_bucket("lightrag") in insert
+
+
+def test_lightrag_ingest_fills_unset_limits_with_token_defaults(
+        native_stubs, lightrag_stubs, record_db, monkeypatch) -> None:
+    """No chunk fields on a LightRAG upload means LightRAG's token defaults,
+    never the workbench's character defaults."""
+    monkeypatch.setattr(documents, "settings",
+                        SimpleNamespace(default_engine="native",
+                                        chunk_size=900, chunk_overlap=120,
+                                        lightrag_chunk_token_size=1200,
+                                        lightrag_chunk_overlap_token_size=100,
+                                        embedding_model="m", embedding_dimension=0,
+                                        minio_bucket="bucket1",
+                                        lightrag_minio_bucket="bucket2",
+                                        lightrag_workspace="ws", collection="native_coll",
+                                        upload_dir="/tmp"))
+    monkeypatch.setattr(documents, "ingest_document", lambda **kw: {"id": kw["doc_id"],
+                                                                   "engine": kw["engine"]})
+    monkeypatch.setattr(engines, "settings", documents.settings)
+
+    documents.ingest("/tmp/a.txt", "a.txt", b"body", "text/plain", engine="lightrag")
+
+    insert = next(params for sql, params in record_db if sql.startswith("INSERT INTO documents"))
+    # INSERT order: id,name,object_key,sha256,status,created_at,chunk_size,chunk_overlap,...
+    assert insert[6] == 1200 and insert[7] == 100
+
+
+def test_a_ready_document_of_the_other_engine_is_not_a_duplicate(
+        native_stubs, lightrag_stubs, record_db, monkeypatch) -> None:
+    """Same file, different engine = a second index, not a skip."""
+    class ExistingRow(RecordingConnection):
+        def __enter__(self):
+            def execute(sql, params=()):
+                RecordingConnection.statements.append((sql, params))
+                row = {"id": "old", "name": "a.txt", "status": "ready", "chunks": 1,
+                       "chunk_size": 200, "chunk_overlap": 0, "object_key": "k",
+                       "engine": "native", "bucket": "bucket1"}
+                return SimpleNamespace(fetchone=lambda: row, fetchall=lambda: [])
+            return SimpleNamespace(execute=execute)
+
+    monkeypatch.setattr(documents, "connection", lambda: ExistingRow())
+    monkeypatch.setattr(documents, "ingest_document",
+                        lambda **kwargs: {"id": kwargs["doc_id"], "engine": kwargs["engine"]})
+
+    result = documents.ingest("/tmp/a.txt", "a.txt", b"body", "text/plain",
+                              chunk_size=200, chunk_overlap=0, engine="lightrag")
+
+    assert "duplicate" not in result
+
+
+# ------------------------------------------------- LightRAG chunker override
+def test_lightrag_chunker_override_is_scoped_and_restored() -> None:
+    """A rebuild changes the chunker for one insert, then puts the old one back."""
+    from simplerag.services.lightrag_engine import LightRAGEngine
+
+    engine = object.__new__(LightRAGEngine)
+    engine._rag = SimpleNamespace(addon_params={
+        "chunker": {"chunk_token_size": 1200,
+                    "fixed_token": {"chunk_overlap_token_size": 100}}})
+
+    with engine.chunk_limits(300, 30):
+        assert engine._rag.addon_params["chunker"]["chunk_token_size"] == 300
+        assert engine._rag.addon_params["chunker"]["fixed_token"]["chunk_overlap_token_size"] == 30
+
+    assert engine._rag.addon_params["chunker"]["chunk_token_size"] == 1200
+    assert engine._rag.addon_params["chunker"]["fixed_token"]["chunk_overlap_token_size"] == 100
+
+
+def test_lightrag_chunker_override_is_restored_after_a_failure() -> None:
+    from simplerag.services.lightrag_engine import LightRAGEngine
+
+    engine = object.__new__(LightRAGEngine)
+    engine._rag = SimpleNamespace(addon_params={
+        "chunker": {"chunk_token_size": 1200,
+                    "fixed_token": {"chunk_overlap_token_size": 100}}})
+
+    with pytest.raises(RuntimeError):
+        with engine.chunk_limits(300, 30):
+            raise RuntimeError("boom")
+
+    assert engine._rag.addon_params["chunker"]["chunk_token_size"] == 1200
+
+
+# ------------------------------------------------------------- object store
+def test_object_facade_forwards_the_bucket(monkeypatch) -> None:
+    """The bucket argument must reach the gateway, not be dropped on the floor."""
+    import simplerag.core.object_store as facade
+
+    seen: dict[str, object] = {}
+    fake = SimpleNamespace(
+        put_bytes=lambda key, data, ctype, bucket=None: seen.update(
+            bucket=bucket, key=key),
+        get_bytes=lambda key, bucket=None: b"",
+        remove=lambda key, bucket=None: seen.update(bucket=bucket),
+        ensure_bucket=lambda bucket=None: seen.update(bucket=bucket))
+    monkeypatch.setattr(facade, "_gateway", lambda: fake)
+    monkeypatch.setattr(facade, "storage_mode", lambda: "gateway")
+
+    facade.put_bytes(b"x", "k", "text/plain", "bucket2")
+    assert seen["bucket"] == "bucket2"
+
+    facade.remove_file("k", "bucket2")
+    assert seen["bucket"] == "bucket2"

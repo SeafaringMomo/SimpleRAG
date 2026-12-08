@@ -34,10 +34,11 @@ def bucket() -> str:
     return load_settings().minio_bucket
 
 
-def ensure_bucket() -> str:
+def ensure_bucket(bucket_name: str | None = None) -> str:
     """Create the bucket when missing; returns its name."""
-    payload = _client().call("bucket_ensure", {})
-    return payload.get("bucket") or bucket()
+    bucket_name = bucket_name or bucket()
+    payload = _client().call("bucket_ensure", {"bucket": bucket_name})
+    return payload.get("bucket") or bucket_name
 
 
 def put_bytes(object_name: str, payload: bytes, content_type: str,
@@ -64,8 +65,9 @@ def put_bytes(object_name: str, payload: bytes, content_type: str,
     return object_name
 
 
-def put_file(path: str, object_name: str, content_type: str) -> str:
-    return put_bytes(object_name, Path(path).read_bytes(), content_type)
+def put_file(path: str, object_name: str, content_type: str,
+             bucket_name: str | None = None) -> str:
+    return put_bytes(object_name, Path(path).read_bytes(), content_type, bucket_name)
 
 
 def get_bytes(object_name: str, bucket_name: str | None = None) -> bytes:

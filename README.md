@@ -85,7 +85,7 @@ simplerag/             应用包
   logging_config.py    日志
   core/                usage_store（SQLite 账本）、model_registry、settings_store、object_store
   parsing/             document_parser（统一文档 schema）、mineru_client
-  services/            embedding、documents、conversions、chat、lightrag_bridge / lightrag_engine / lightrag_ingest
+  services/            embedding、documents、conversions、chat、engines（引擎存储映射）、lightrag_bridge / lightrag_engine / lightrag_ingest
   clients/             出站适配层（后续切到 MCP gateway）
   api/                 app.py + routes/ 按域拆分
 rag_mcp/               MCP 层（独立包）
@@ -101,24 +101,39 @@ LightRAG/              上游 LightRAG 源码（可编辑安装；不属于本�
 
 ## 检索引擎：原生 / LightRAG
 
-两套索引并存，查询时用 `engine` 选择，互不影响：
+一份文档只由一个引擎索引，**切分方式和三处存储位置都由这个选择决定**：
 
-| engine | 索引方式 | 存储 |
-| --- | --- | --- |
-| `native`（默认） | 切分 → embedding → 写入工作台 collection | Milvus `apptest_collection` |
-| `lightrag` | 切分 → LLM 抽取实体/关系 → 图谱 + 向量 | LightRAG 按模型命名的 collection，如 `chunks_bge_m3_1024d` |
+| engine | 切分 | MinIO | Milvus | 图 |
+| --- | --- | --- | --- | --- |
+| `native`（默认） | 工作台字符切分（`CHUNK_SIZE` / `CHUNK_OVERLAP`） | `MINIO_BUCKET` | `MILVUS_COLLECTION` | 无 |
+| `lightrag` | LightRAG token 切分（`LIGHTRAG_CHUNK_TOKEN_SIZE` / `LIGHTRAG_CHUNK_OVERLAP_SIZE`） | `MINIO_BUCKET_LIGHTRAG` | `<workspace>_chunks_<model>_<dim>d` 等三个 collection | Neo4j 节点标签 `<workspace>` |
 
 ```bash
+# 上传时选择引擎
+curl -X POST localhost:8000/api/documents \
+  -F file=@a.pdf -F engine=lightrag -F chunk_size=900 -F chunk_overlap=120
+# 转换结果入库时选择引擎
+curl -X POST localhost:8000/api/conversions/<id>/index \
+  -H 'content-type: application/json' -d '{"chunk_size":900,"chunk_overlap":120,"engine":"lightrag"}'
 # 查询
 curl -X POST localhost:8000/api/chat -H 'content-type: application/json' \
   -d '{"message":"...","engine":"lightrag","lightrag_mode":"mix"}'
-# 索引配置
-curl -X POST localhost:8000/api/lightrag/status
+# 两个引擎的存储位置
+curl localhost:8000/api/engines
 ```
 
-LLM 与 embedding 都走工作台的 `model_registry`，因此模型选择与 Token 记账对两套引擎统一。LightRAG 按 `<namespace>_<model>_<dim>d` 命名 collection，不会读写工作台自己的 collection。
+`chunk_size` / `chunk_overlap` 是**字符**数，只对原生切分生效；LightRAG 的切分按 token 计，
+所以它有自己的两个键，两者不会互相误用。WebUI 上传页、转换入库页和问答页都有引擎选择。
 
-`lightrag` 是可选依赖：未安装时原生引擎照常工作，选择 `lightrag` 会返回 503。安装：
+文档表记录 `engine` 与 `bucket`：重建按原引擎重跑，删除按原引擎清理（原生删 Milvus 分片，
+LightRAG 走 `adelete_by_doc_id` 删分片与图谱贡献），原件从各自的 bucket 删除。同一文件用不同
+引擎上传不算重复，会各自建索引。
+
+LLM 与 embedding 都走工作台的 `model_registry`，因此模型选择与 Token 记账对两套引擎统一。
+LightRAG 的 collection 名为 `<workspace>_<namespace>_<model>_<dim>d`，永远不等于工作台自己的
+collection。
+
+`lightrag` 是可选依赖：未安装时原生引擎照常工作，选择 `lightrag` 会直接报错说明。安装：
 
 ```bash
 uv pip install 'lightrag-hku>=1.5.9,<2'   # 或 uv sync --extra lightrag
@@ -128,10 +143,14 @@ uv pip install 'lightrag-hku>=1.5.9,<2'   # 或 uv sync --extra lightrag
 
 | 变量 | 说明 |
 | --- | --- |
+| `DEFAULT_ENGINE` | 请求未指定引擎时用哪个；`native`（默认）/ `lightrag` |
+| `MINIO_BUCKET` | 原生引擎原件桶 |
+| `MINIO_BUCKET_LIGHTRAG` | LightRAG 引擎原件桶；留空为 `<MINIO_BUCKET>-lightrag` |
 | `LIGHTRAG_VECTOR_STORAGE` | 留空用 LightRAG 默认（nano-vectordb，文件在 `data/lightrag`）；设为 `MilvusVectorDBStorage` 复用现有 Milvus |
 | `LIGHTRAG_GRAPH_STORAGE` | 留空用 NetworkX（文件在 `data/lightrag`）；设为 `Neo4JStorage` 把知识图谱写进 Neo4j |
-| `LIGHTRAG_WORKSPACE` | 数据隔离命名空间，同时是 collection / 节点属性的前缀 |
-| `LIGHTRAG_AUTO_INDEX` | `true` 时每次入库都额外写入 LightRAG；默认 `false`，只在请求里显式要求时才写 |
+| `LIGHTRAG_WORKSPACE` | 数据隔离命名空间，同时是 Milvus collection 与 Neo4j 标签的前缀 |
+| `LIGHTRAG_CHUNK_TOKEN_SIZE` / `LIGHTRAG_CHUNK_OVERLAP_SIZE` | LightRAG 的 token 切分参数 |
+| `LIGHTRAG_AUTO_INDEX` | 旧开关；仅在 `DEFAULT_ENGINE` 未设置时作为默认引擎的依据 |
 
 LightRAG 自己读取的键（`config.py` 不读）另有一组，键名与本项目不同：
 `NEO4J_USERNAME`（不是 `NEO4J_USER`）、`MILVUS_DB_NAME`（不是 `MILVUS_DATABASE`）、
@@ -140,7 +159,10 @@ LightRAG 自己读取的键（`config.py` 不读）另有一组，键名与本�
 
 使用 Neo4j 时需安装驱动：`uv pip install 'neo4j>=5,<7'`。
 
-**接入流程**：原生入库（MinIO 原件 → 切分 → 向量 → Milvus）完成并落库后，若 `LIGHTRAG_AUTO_INDEX=true` 或请求里带了 `lightrag=true`，同一份已解析文档再走一遍 `simplerag/services/lightrag_ingest.py`，由 LightRAG 抽取实体/关系写入图库与向量库，不需要重新解析文件。上传接口用 multipart 字段 `lightrag`，转换入库接口用请求体字段 `lightrag`。图索引失败只写进结果里的 `lightrag_error` 并把该步标记完成，不会让已经落库的向量变成失败文档——图谱是可重建的副本。
+**接入流程**：上传后先把原件写进所选引擎的 bucket，再解析一次、取出纯文本。原生引擎走
+「字符切分 → embedding → Milvus」，LightRAG 引擎把文本交给 LightRAG 自己的 token 切分器，
+由它抽取实体/关系并写入自己的 Milvus collection 与 Neo4j。文件只解析一次。LightRAG 失败会
+把文档标为 `error`（原件已保存，可重建），不会留下半套索引。
 
 注意 LightRAG 入库成本远高于原生路径：每个 chunk 都要调用 LLM 做抽取，适合对图谱检索有收益的文档，不适合批量灌数据。
 

@@ -137,7 +137,10 @@ def test_graph_storage_defaults_to_lightrag_choice(fake_lightrag, tmp_path, monk
     # `Settings` is a frozen dataclass, so swap the whole object.
     monkeypatch.setattr(lightrag_engine, "settings",
                         SimpleNamespace(lightrag_vector_storage="",
-                                        lightrag_graph_storage=""))
+                                        lightrag_graph_storage="",
+                                        lightrag_workspace="",
+                                        lightrag_chunk_token_size=1200,
+                                        lightrag_chunk_overlap_token_size=100))
     engine = lightrag_engine.LightRAGEngine(working_dir=tmp_path)
     try:
         engine.start()

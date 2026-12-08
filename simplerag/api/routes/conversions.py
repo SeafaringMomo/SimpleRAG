@@ -36,7 +36,9 @@ CONVERSION_ALLOWED = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp",
 class ConversionIndexRequest(BaseModel):
     chunk_size: int = Field(ge=100, le=20000)
     chunk_overlap: int = Field(ge=0, le=10000)
-    # Opt-in second index; extraction costs one or more LLM calls per chunk.
+    # Which pipeline indexes the converted document. `lightrag=True` is the
+    # older spelling; `engine` wins when both are sent.
+    engine: str = Field(default="", pattern="^(native|lightrag)?$")
     lightrag: bool = False
 
 
@@ -160,11 +162,19 @@ async def conversion_retry(conversion_id: str):
 async def conversion_index(conversion_id: str, req: ConversionIndexRequest,
                            background_tasks: BackgroundTasks = None):
     """Chunk + embed an already-converted document (no re-parse)."""
+    from simplerag.services import engines
     conversion = get_conversion(conversion_id)
     if not conversion:
         raise HTTPException(404, "Conversion not found")
     if conversion["status"] not in {"converted", "index_failed", "indexed"}:
         raise HTTPException(409, f"Conversion is {conversion['status']}, wait for conversion to finish")
+    try:
+        engine = (engines.ENGINE_LIGHTRAG if req.lightrag
+                  else engines.normalize_engine(req.engine or settings.default_engine))
+    except engines.EngineError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    # The two fields are the chosen engine's unit: characters for native,
+    # tokens for LightRAG. The check applies to whichever engine runs.
     if req.chunk_overlap >= req.chunk_size:
         raise HTTPException(422, "chunk_overlap must be smaller than chunk_size")
     task_id = uuid.uuid4().hex
@@ -175,7 +185,7 @@ async def conversion_index(conversion_id: str, req: ConversionIndexRequest,
         try:
             index_conversion(conversion_id, req.chunk_size, req.chunk_overlap,
                              task_id=task_id, embedding_model=embedding_model,
-                             lightrag=req.lightrag)
+                             engine=engine)
         except Exception:
             runtime.logger.exception("Conversion indexing failed conversion_id=%s",
                                      conversion_id)
@@ -184,7 +194,9 @@ async def conversion_index(conversion_id: str, req: ConversionIndexRequest,
     # bound, so give it its own thread rather than queueing behind conversions.
     threading.Thread(target=job, name=f"index-{task_id[:8]}", daemon=True).start()
     return {"task_id": task_id, "conversion_id": conversion_id, "status": "processing",
-            "embedding_model": embedding_model, "collection_name": settings.collection}
+            "embedding_model": embedding_model, "engine": engine,
+            "collection_name": engines.collection_name(engine),
+            "bucket": engines.minio_bucket(engine)}
 
 
 @router.get("/api/conversions/{conversion_id}/download")

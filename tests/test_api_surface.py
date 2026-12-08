@@ -29,6 +29,7 @@ def test_document_surface() -> None:
         ("POST", "/api/documents/{doc_id}/reindex"),
         ("GET", "/api/ingest-tasks"),
         ("GET", "/api/ingest-tasks/{task_id}"),
+        ("GET", "/api/engines"),
     } <= endpoint_pairs()
 
 

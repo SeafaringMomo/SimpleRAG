@@ -57,6 +57,10 @@ class Settings:
     minio_access_key: str = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
     minio_secret_key: str = os.getenv("MINIO_SECRET_KEY", "minioadmin")
     minio_bucket: str = os.getenv("MINIO_BUCKET", "test-documents")
+    # LightRAG keeps its originals and conversion artifacts in a bucket of its
+    # own so a document indexed one way is not mixed into the other engine's
+    # objects. Empty derives `<MINIO_BUCKET>-lightrag`.
+    lightrag_minio_bucket: str = os.getenv("MINIO_BUCKET_LIGHTRAG", "")
     minio_secure: bool = _bool("MINIO_SECURE", False)
     # Web console ports of the two storage services (Milvus: 9091, MinIO: 9001).
     milvus_console_port: int = int(os.getenv("MILVUS_CONSOLE_PORT", "9091"))
@@ -69,6 +73,14 @@ class Settings:
     max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "100"))
     chunk_size: int = int(os.getenv("CHUNK_SIZE", "900"))
     chunk_overlap: int = int(os.getenv("CHUNK_OVERLAP", "120"))
+    # Which engine an ingest uses when the request does not name one.
+    # `native` (the workbench chunker) or `lightrag` (graph index).
+    # LIGHTRAG_AUTO_INDEX is the older switch for the same choice; it is read
+    # only when DEFAULT_ENGINE is unset so one knob cannot silently override
+    # the other.
+    default_engine: str = os.getenv(
+        "DEFAULT_ENGINE",
+        "lightrag" if _bool("LIGHTRAG_AUTO_INDEX", False) else "native")
     health_cache_seconds: int = int(os.getenv("HEALTH_CACHE_SECONDS", "60"))
     # ------------------------------------------------------------- LightRAG
     # Empty leaves LightRAG on its own default (nano-vectordb, files under
@@ -77,7 +89,15 @@ class Settings:
     # the workbench's own chunk collection.
     lightrag_vector_storage: str = os.getenv("LIGHTRAG_VECTOR_STORAGE", "")
     lightrag_graph_storage: str = os.getenv("LIGHTRAG_GRAPH_STORAGE", "")
+    # Prefixes LightRAG's Milvus collections (`<workspace>_<namespace>_...`)
+    # and labels its Neo4j nodes, so the graph index is its own namespace.
     lightrag_workspace: str = os.getenv("LIGHTRAG_WORKSPACE", "")
+    # LightRAG's chunker measures tokens, not characters, so it gets its own
+    # knobs: sharing CHUNK_SIZE would silently interpret the native character
+    # limit as a token count. Applied when the engine starts.
+    lightrag_chunk_token_size: int = int(os.getenv("LIGHTRAG_CHUNK_TOKEN_SIZE", "1200"))
+    lightrag_chunk_overlap_token_size: int = int(
+        os.getenv("LIGHTRAG_CHUNK_OVERLAP_SIZE", "100"))
     # ------------------------------------------------------- MCP storage
     # `gateway` sends vector and object IO through the MCP services; `direct`
     # keeps the Milvus / MinIO SDK path for a storage the gateway cannot reach.

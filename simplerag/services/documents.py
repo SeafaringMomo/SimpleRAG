@@ -135,41 +135,75 @@ def build_conversion_zip(conversions: list[dict]) -> bytes:
     return buffer.getvalue()
 
 
+def _engine_chunk_defaults(engine: str, chunk_size: int | None,
+                           chunk_overlap: int | None) -> tuple[int, int]:
+    """Fill unset chunk limits with the *chosen engine's* own defaults.
+
+    The document row's two chunk columns and the ingest task's numbers are read
+    as the engine's native unit — characters for `native`, tokens for
+    `lightrag`. Falling back to `settings.chunk_size` for a LightRAG document
+    would record a character count as a token count.
+    """
+    from simplerag.services import engines
+    if engines.normalize_engine(engine) == engines.ENGINE_LIGHTRAG:
+        size = settings.lightrag_chunk_token_size if chunk_size is None else chunk_size
+        overlap = (settings.lightrag_chunk_overlap_token_size
+                   if chunk_overlap is None else chunk_overlap)
+        return int(size), int(overlap)
+    size = settings.chunk_size if chunk_size is None else chunk_size
+    overlap = settings.chunk_overlap if chunk_overlap is None else chunk_overlap
+    return int(size), int(overlap)
+
+
 def ingest_document(*, doc_id: str, filename: str, path: str | None, raw: bytes | None,
                     content_type: str, document: dict | None = None,
                     chunk_size: int | None = None, chunk_overlap: int | None = None,
                     task_id: str | None = None, embedding_model: str | None = None,
                     collection_name: str | None = None,
+                    engine: str | None = None,
                     lightrag: bool = False) -> dict:
     """Shared ingest body used by both the upload path and the conversion path.
 
     `document` short-circuits parsing so a file already converted by MinerU is
     not sent to the service twice.
 
-    `lightrag=True` additionally indexes the document into the LightRAG graph
-    index (`LIGHTRAG_AUTO_INDEX=true` does the same for every upload). The
-    graph index is a second, independently rebuildable copy; a failure there is
-    recorded in the result rather than failing an ingest whose vectors are
-    already durable.
+    `engine` selects the whole pipeline, not just an extra index: `native`
+    splits with the workbench chunker and writes the workbench MinIO bucket +
+    Milvus collection; `lightrag` hands the text to LightRAG's own token
+    chunker and writes LightRAG's bucket, Milvus collections and graph. A
+    document therefore lives in exactly one engine's storage. `lightrag=True`
+    is kept as the older spelling of `engine="lightrag"`.
+
+    A LightRAG failure marks the document `error` and re-raises: the original
+    is already durable in the LightRAG bucket, so the index can be rebuilt,
+    but silently reporting `ready` would claim an index that does not exist.
     """
     from simplerag.parsing import document_parser
-    chunk_size = chunk_size if chunk_size is not None else settings.chunk_size
-    chunk_overlap = chunk_overlap if chunk_overlap is not None else settings.chunk_overlap
-    split_text("validation", chunk_size, chunk_overlap)
-    target_collection = collection_name or settings.collection
+    from simplerag.services import engines
+    engine = (engines.ENGINE_LIGHTRAG
+              if lightrag else engines.normalize_engine(engine or settings.default_engine))
+    target_bucket = engines.minio_bucket(engine)
+    # The document row's chunk columns hold the *chosen engine's* unit: the
+    # workbench counts characters, LightRAG counts tokens. An unset value takes
+    # that engine's own default rather than the other engine's number.
+    chunk_size, chunk_overlap = _engine_chunk_defaults(
+        engine, chunk_size, chunk_overlap)
+    if engine == engines.ENGINE_NATIVE:
+        split_text("validation", chunk_size, chunk_overlap)
+    target_collection = collection_name or engines.collection_name(engine)
     target_embedding = embedding_model or settings.embedding_model
 
     def step(key: str, status: str, message: str):
         if task_id:
             update_ingest_task(task_id, key, status, message,
                                task_status="processing", document_id=doc_id)
-        logger.info("Ingest step task_id=%s doc_id=%s step=%s status=%s message=%s",
-                    task_id, doc_id, key, status, message)
+        logger.info("Ingest step task_id=%s doc_id=%s engine=%s step=%s status=%s message=%s",
+                    task_id, doc_id, engine, key, status, message)
 
-    step("minio", "processing", "正在保存原文件")
+    step("minio", "processing", f"正在保存原文件（bucket {target_bucket}）")
     if raw is not None and path is not None:
         object_key = f"documents/{doc_id}/{os.path.basename(filename)}"
-        put_file(path, object_key, content_type or "application/octet-stream")
+        put_file(path, object_key, content_type or "application/octet-stream", target_bucket)
     else:
         with connection() as db:
             row = db.execute("SELECT object_key FROM documents WHERE id=?", (doc_id,)).fetchone()
@@ -180,6 +214,13 @@ def ingest_document(*, doc_id: str, filename: str, path: str | None, raw: bytes 
     if document is None:
         document = parse_document(path or "", filename, raw)
     text = document_parser.document_text(document)
+    if engine == engines.ENGINE_LIGHTRAG:
+        return _ingest_lightrag(
+            doc_id=doc_id, filename=filename, document=document, text=text,
+            object_key=object_key, bucket=target_bucket, collection=target_collection,
+            embedding_model=target_embedding, chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap, step=step, task_id=task_id)
+
     chunks = split_text(text, chunk_size, chunk_overlap)
     if not chunks:
         raise ValueError("No text was extracted from the uploaded document")
@@ -215,94 +256,165 @@ def ingest_document(*, doc_id: str, filename: str, path: str | None, raw: bytes 
                           embedding_model=embedding_model, collection_name=target_collection,
                           vectors=vectors, provenance=provenance,
                           title=os.path.splitext(filename)[0],
-                          url=f"minio://{settings.minio_bucket}/{object_key}")
+                          url=f"minio://{target_bucket}/{object_key}")
     step("persist", "completed", f"已写入 {count} 条记录")
     with connection() as db:
-        db.execute("UPDATE documents SET object_key=?,status='ready',chunks=?,chunk_size=?,chunk_overlap=?,embedding_model=?,collection_name=? WHERE id=?",
+        db.execute("UPDATE documents SET object_key=?,status='ready',chunks=?,chunk_size=?,chunk_overlap=?,embedding_model=?,collection_name=?,engine=?,bucket=? WHERE id=?",
                    (object_key, count, chunk_size, chunk_overlap, target_embedding,
-                    target_collection, doc_id))
-    logger.info("Document indexed doc_id=%s chunks=%d chunk_size=%d overlap=%d converter=%s",
-                doc_id, count, chunk_size, chunk_overlap, converter)
+                    target_collection, engine, target_bucket, doc_id))
+    logger.info("Document indexed doc_id=%s chunks=%d chunk_size=%d overlap=%d converter=%s engine=%s",
+                doc_id, count, chunk_size, chunk_overlap, converter, engine)
     if task_id:
         update_ingest_task(task_id, "persist", "completed", f"已写入 {count} 条记录",
                            task_status="processing", document_id=doc_id)
 
-    lightrag_result, lightrag_error = None, ""
-    from simplerag.services import lightrag_ingest
-    if lightrag or lightrag_ingest.auto_index_enabled():
-        step("lightrag", "processing", "正在写入 LightRAG 图谱索引")
-        try:
-            lightrag_result = lightrag_ingest.index_if_configured(
-                doc_id, filename, document, requested=lightrag,
-                progress=lambda key, message: step(key, "processing", message))
-            step("lightrag", "completed", "LightRAG 图谱索引已写入")
-        except Exception as exc:
-            # The native index is durable already; the graph copy is rebuildable,
-            # so this degrades the result instead of failing the document.
-            lightrag_error = str(exc)[:500]
-            step("lightrag", "completed", f"LightRAG 索引失败：{lightrag_error[:120]}")
-            logger.warning("LightRAG indexing failed doc_id=%s error=%s", doc_id, lightrag_error)
-
+    # The native engine owns this document outright; the graph stage is
+    # recorded as skipped so the task does not look half-finished.
     if task_id:
-        update_ingest_task(task_id, "persist", "completed", f"已写入 {count} 条记录",
+        update_ingest_task(task_id, "lightrag", "skipped", "当前文档由 SimpleRAG 原生引擎切分",
                            task_status="completed", document_id=doc_id)
-    result = {"id": doc_id, "name": filename, "status": "ready", "chunks": count,
-              "chunk_size": chunk_size, "chunk_overlap": chunk_overlap, "duplicate": False,
-              "converter": converter}
-    if lightrag_result is not None or lightrag_error:
-        result["lightrag"] = lightrag_result
-        result["lightrag_error"] = lightrag_error
-    return result
+    return {"id": doc_id, "name": filename, "status": "ready", "chunks": count,
+            "chunk_size": chunk_size, "chunk_overlap": chunk_overlap, "duplicate": False,
+            "converter": converter, "engine": engine, "bucket": target_bucket,
+            "collection_name": target_collection}
+
+
+def _ingest_lightrag(*, doc_id: str, filename: str, document: dict, text: str,
+                     object_key: str, bucket: str, collection: str,
+                     embedding_model: str, chunk_size: int, chunk_overlap: int,
+                     step, task_id: str | None) -> dict:
+    """LightRAG branch: its own chunker, its own bucket/collection/graph.
+
+    No vector is produced here — LightRAG embeds internally through the same
+    model bridge — so the native embedding and persist steps record `skipped`
+    instead of looking like they silently did nothing.
+    """
+    from simplerag.services import lightrag_ingest
+    if not text.strip():
+        raise ValueError("No text was extracted from the uploaded document")
+    lightrag_ingest.require_lightrag()
+    step("split", "completed", "文本已提取；切分与向量化交给 LightRAG 处理")
+    for key, message in (("embedding", "由 LightRAG 内部调用同一 Embedding 模型"),
+                         ("collection", f"由 LightRAG 管理 collection：{collection}"),
+                         ("persist", "由 LightRAG 写入向量与图谱")):
+        step(key, "skipped", message)
+
+    step("lightrag", "processing", "正在写入 LightRAG 图谱索引")
+    try:
+        result = lightrag_ingest.index_document_lightrag(
+            doc_id, filename, document,
+            # The request's chunk fields carry the *chosen engine's* unit, so
+            # for LightRAG they are token counts.
+            chunk_token_size=chunk_size,
+            chunk_overlap_token_size=chunk_overlap,
+            progress=lambda key, message: step(key, "processing", message))
+    except Exception as exc:
+        # The original is durable in the LightRAG bucket; only the index is
+        # missing, and that is rebuildable by re-indexing.
+        with connection() as db:
+            db.execute("UPDATE documents SET object_key=?,status='error',error=?,chunk_size=?,chunk_overlap=?,"
+                       "embedding_model=?,collection_name=?,engine=?,bucket=? WHERE id=?",
+                       (object_key, str(exc)[:2000], chunk_size, chunk_overlap,
+                        embedding_model, collection, "lightrag", bucket, doc_id))
+        step("lightrag", "failed", f"LightRAG 索引失败：{str(exc)[:200]}")
+        if task_id:
+            update_ingest_task(task_id, "lightrag", "failed", str(exc)[:300],
+                               task_status="failed", error=str(exc)[:2000], document_id=doc_id)
+        raise
+
+    count = int(result.get("chunks") or 0)
+    # LightRAG may clamp the token limits it actually used; record those, since
+    # the row's chunk fields are what a later rebuild and the UI report.
+    applied_size = int(result.get("chunk_token_size") or chunk_size)
+    applied_overlap = int(result.get("chunk_overlap_token_size")
+                          if result.get("chunk_overlap_token_size") is not None
+                          else chunk_overlap)
+    step("lightrag", "completed", f"LightRAG 已写入 {count} 个片段与图谱")
+    with connection() as db:
+        db.execute("UPDATE documents SET object_key=?,status='ready',chunks=?,chunk_size=?,chunk_overlap=?,"
+                   "embedding_model=?,collection_name=?,engine=?,bucket=? WHERE id=?",
+                   (object_key, count, applied_size, applied_overlap, embedding_model,
+                    result.get("collection") or collection, "lightrag", bucket, doc_id))
+    if task_id:
+        update_ingest_task(task_id, "lightrag", "completed",
+                           f"LightRAG 已写入 {count} 个片段与图谱",
+                           task_status="completed", document_id=doc_id)
+    logger.info("Document indexed via LightRAG doc_id=%s chunks=%d collection=%s bucket=%s "
+                "token_size=%d overlap=%d",
+                doc_id, count, result.get("collection") or collection, bucket,
+                applied_size, applied_overlap)
+    return {"id": doc_id, "name": filename, "status": "ready", "chunks": count,
+            "chunk_size": applied_size, "chunk_overlap": applied_overlap,
+            "duplicate": False,
+            "converter": (document.get("source") or {}).get("converter", ""),
+            "engine": "lightrag", "bucket": bucket,
+            "collection_name": result.get("collection") or collection,
+            "lightrag": result, "lightrag_error": ""}
 
 
 def ingest(path: str, filename: str, raw: bytes, content_type: str,
            chunk_size: int | None = None, chunk_overlap: int | None = None,
            *, task_id: str | None = None, embedding_model: str | None = None,
-           collection_name: str | None = None, lightrag: bool = False) -> dict:
-    chunk_size = chunk_size if chunk_size is not None else settings.chunk_size
-    chunk_overlap = chunk_overlap if chunk_overlap is not None else settings.chunk_overlap
-    # Validate even when the file hash already exists.
-    split_text("validation", chunk_size, chunk_overlap)
+           collection_name: str | None = None, engine: str | None = None,
+           lightrag: bool = False) -> dict:
+    from simplerag.services import engines
+    engine = (engines.ENGINE_LIGHTRAG
+              if lightrag else engines.normalize_engine(engine or settings.default_engine))
+    chunk_size, chunk_overlap = _engine_chunk_defaults(
+        engine, chunk_size, chunk_overlap)
+    if engine == engines.ENGINE_NATIVE:
+        # Validate even when the file hash already exists. LightRAG does its own
+        # token chunking, so the character limits only apply to the native engine.
+        split_text("validation", chunk_size, chunk_overlap)
     doc_id = uuid.uuid4().hex
     def step(key: str, status: str, message: str):
         if task_id:
             update_ingest_task(task_id, key, status, message,
                                task_status="processing", document_id=doc_id)
-        logger.info("Ingest step task_id=%s doc_id=%s step=%s status=%s message=%s",
-                    task_id, doc_id, key, status, message)
+        logger.info("Ingest step task_id=%s doc_id=%s engine=%s step=%s status=%s message=%s",
+                    task_id, doc_id, engine, key, status, message)
 
     step("upload", "completed", f"已接收文件，大小 {len(raw)} 字节")
     digest = content_hash(raw)
     object_key = f"documents/{doc_id}/{os.path.basename(filename)}"
+    bucket = engines.minio_bucket(engine)
     with connection() as db:
-        existing = db.execute("SELECT id,name,status,chunks,chunk_size,chunk_overlap,object_key FROM documents WHERE sha256=? ORDER BY created_at DESC LIMIT 1", (digest,)).fetchone()
-        if existing and existing["status"] == "ready":
-            logger.info("Duplicate document skipped name=%s existing_doc_id=%s", filename, existing["id"])
+        existing = db.execute(
+            "SELECT id,name,status,chunks,chunk_size,chunk_overlap,object_key,engine,bucket "
+            "FROM documents WHERE sha256=? ORDER BY created_at DESC LIMIT 1",
+            (digest,)).fetchone()
+        # A document already indexed by the *other* engine is not a duplicate:
+        # the point of the engine choice is a separate index, so it is indexed
+        # again into the requested engine's stores.
+        if existing and existing["status"] == "ready" \
+                and engines.document_engine(existing) == engine:
+            logger.info("Duplicate document skipped name=%s existing_doc_id=%s engine=%s",
+                        filename, existing["id"], engine)
             if task_id:
                 for key, label in [("minio", "原文件已存在于 MinIO"), ("split", "复用已处理文档"),
                                    ("embedding", "复用已有向量"), ("collection", "复用现有 collection"),
-                                   ("persist", "跳过重复写入")]:
+                                   ("persist", "跳过重复写入"), ("lightrag", "复用已有索引")]:
                     update_ingest_task(task_id, key, "skipped", label)
                 update_ingest_task(task_id, "upload", "completed", "检测到重复文件，复用现有文档",
                                    task_status="completed", document_id=existing["id"])
             return dict(existing) | {"duplicate": True}
-        if existing:
+        if existing and existing["status"] != "ready":
             doc_id = existing["id"]
             object_key = existing["object_key"] or object_key
-            db.execute("UPDATE documents SET name=?,status='processing',chunks=0,error=NULL,chunk_size=?,chunk_overlap=?,embedding_model=?,collection_name=? WHERE id=?",
+            db.execute("UPDATE documents SET name=?,status='processing',chunks=0,error=NULL,chunk_size=?,chunk_overlap=?,embedding_model=?,collection_name=?,engine=?,bucket=? WHERE id=?",
                        (filename, chunk_size, chunk_overlap, embedding_model or settings.embedding_model,
-                        collection_name or settings.collection, doc_id))
+                        collection_name or engines.collection_name(engine), engine, bucket, doc_id))
         else:
-            db.execute("INSERT INTO documents(id,name,object_key,sha256,status,created_at,chunk_size,chunk_overlap,embedding_model,collection_name) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO documents(id,name,object_key,sha256,status,created_at,chunk_size,chunk_overlap,embedding_model,collection_name,engine,bucket) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                        (doc_id, filename, object_key, digest, "processing", datetime.now(timezone.utc).isoformat(),
                         chunk_size, chunk_overlap, embedding_model or settings.embedding_model,
-                        collection_name or settings.collection))
+                        collection_name or engines.collection_name(engine), engine, bucket))
     try:
         return ingest_document(doc_id=doc_id, filename=filename, path=path, raw=raw,
                                content_type=content_type, chunk_size=chunk_size,
                                chunk_overlap=chunk_overlap, task_id=task_id,
                                embedding_model=embedding_model, collection_name=collection_name,
-                               lightrag=lightrag)
+                               engine=engine)
     except Exception as exc:
         with connection() as db:
             db.execute("UPDATE documents SET status='error',error=? WHERE id=?", (str(exc)[:2000], doc_id))
@@ -342,17 +454,40 @@ def _carry_over_provenance(doc_id: str, collection_name: str,
 
 
 def reindex_document(doc_id: str, chunk_size: int, chunk_overlap: int) -> dict:
+    """Rebuild a document's index from its stored original.
+
+    A LightRAG document is re-indexed through LightRAG: the request's
+    `chunk_size` / `chunk_overlap` are the chosen engine's unit, so for a
+    LightRAG row they are **token** limits and are handed to LightRAG's chunker
+    for this rebuild (and recorded as such on the row).
+    """
+    from simplerag.services import engines
     with connection() as db:
         row = db.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
     if not row:
         raise KeyError(doc_id)
+    engine = engines.document_engine(row)
+    bucket = row["bucket"] or engines.minio_bucket(engine)
     # 原件下载到临时文件后重新解析，保证原始文件始终作为事实来源。
     from simplerag.core import object_store
     os.makedirs(settings.upload_dir, exist_ok=True)
     temp_path = os.path.join(settings.upload_dir, f"reindex-{doc_id}-{os.path.basename(row['name'])}")
     try:
         with open(temp_path, "wb") as handle:
-            handle.write(object_store.get_bytes(row["object_key"]))
+            handle.write(object_store.get_bytes(row["object_key"], bucket))
+        document = parse_document(temp_path, row["name"])
+        if engine == engines.ENGINE_LIGHTRAG:
+            result = _reindex_lightrag(row, document, bucket,
+                                       chunk_size, chunk_overlap)
+            count = int(result.get("chunks") or 0)
+            with connection() as db:
+                db.execute("UPDATE documents SET status='ready',chunks=?,chunk_size=?,chunk_overlap=?,"
+                           "collection_name=?,error=NULL WHERE id=?",
+                           (count, chunk_size, chunk_overlap,
+                            result.get("collection") or row["collection_name"], doc_id))
+            return {"id": doc_id, "name": row["name"], "status": "ready", "chunks": count,
+                    "chunk_size": chunk_size, "chunk_overlap": chunk_overlap,
+                    "engine": engine, "collection_name": result.get("collection")}
         text = convert_document(temp_path, row["name"])
         chunks = split_text(text, chunk_size, chunk_overlap)
         if not chunks:
@@ -371,7 +506,8 @@ def reindex_document(doc_id: str, chunk_size: int, chunk_overlap: int) -> dict:
             db.execute("UPDATE documents SET status='ready',chunks=?,chunk_size=?,chunk_overlap=?,error=NULL WHERE id=?",
                        (count, chunk_size, chunk_overlap, doc_id))
         return {"id": doc_id, "name": row["name"], "status": "ready", "chunks": count,
-                "chunk_size": chunk_size, "chunk_overlap": chunk_overlap}
+                "chunk_size": chunk_size, "chunk_overlap": chunk_overlap,
+                "engine": engine}
     except Exception as exc:
         with connection() as db:
             db.execute("UPDATE documents SET status='error',error=? WHERE id=?", (str(exc)[:2000], doc_id))
@@ -381,16 +517,55 @@ def reindex_document(doc_id: str, chunk_size: int, chunk_overlap: int) -> dict:
             os.unlink(temp_path)
 
 
+def _reindex_lightrag(row, document: dict, bucket: str,
+                      chunk_token_size: int, chunk_overlap_token_size: int) -> dict:
+    """Delete the old graph contributions, then index the document again."""
+    from simplerag.services import lightrag_ingest
+    doc_id = row["id"]
+    try:
+        lightrag_ingest.delete_document(doc_id)
+    except Exception as exc:
+        # Not found is fine (a previous attempt failed before writing); any
+        # other failure is reported so the old and new chunks are not mixed.
+        logger.warning("LightRAG old index not deleted doc_id=%s error=%s", doc_id, exc)
+    result = lightrag_ingest.index_document_lightrag(
+        doc_id, row["name"], document,
+        chunk_token_size=chunk_token_size,
+        chunk_overlap_token_size=chunk_overlap_token_size)
+    logger.info("Document reindexed via LightRAG doc_id=%s chunks=%s bucket=%s tokens=%d/%d",
+                doc_id, result.get("chunks"), bucket,
+                chunk_token_size, chunk_overlap_token_size)
+    return result
+
+
 def delete_document(doc_id: str) -> None:
+    from simplerag.services import engines
     with connection() as db:
-        row = db.execute("SELECT object_key,collection_name FROM documents WHERE id=?", (doc_id,)).fetchone()
+        row = db.execute("SELECT object_key,collection_name,engine,bucket FROM documents WHERE id=?",
+                         (doc_id,)).fetchone()
     if not row:
         raise KeyError(doc_id)
-    delete_document_vectors(doc_id, row["collection_name"] or settings.collection)
+    engine = engines.document_engine(row)
+    bucket = row["bucket"] or engines.minio_bucket(engine)
+    if engine == engines.ENGINE_LIGHTRAG:
+        from simplerag.services import lightrag_ingest
+        try:
+            lightrag_ingest.delete_document(doc_id)
+        except Exception as exc:
+            # The original and the row still go; say so rather than leaving a
+            # half-deleted document the user believes is gone.
+            logger.warning("LightRAG index deletion failed doc_id=%s error=%s", doc_id, exc)
+    else:
+        delete_document_vectors(doc_id, row["collection_name"] or settings.collection)
     # Conversion-linked documents reuse the conversion's original file; keep
     # that object so the conversion record can still be downloaded/re-indexed.
-    if not (row["object_key"] or "").startswith("conversions/"):
-        remove_file(row["object_key"])
+    # The LightRAG mirror is a per-document copy, so it is always removed.
+    native_bucket = settings.minio_bucket
+    if engine == engines.ENGINE_LIGHTRAG and bucket != native_bucket:
+        if row["object_key"]:
+            remove_file(row["object_key"], bucket)
+    elif not (row["object_key"] or "").startswith("conversions/"):
+        remove_file(row["object_key"], bucket)
     with connection() as db:
         db.execute("DELETE FROM documents WHERE id=?", (doc_id,))
         db.execute("UPDATE conversions SET document_id=NULL WHERE document_id=?", (doc_id,))
