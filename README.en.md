@@ -75,6 +75,31 @@ Open `http://127.0.0.1:8000` (host and port come from `HOST` / `PORT` in `.env`)
 
 Nothing depends on the current working directory: `web/`, `data/`, `logs/` and `.env` are resolved from the package location by `simplerag/paths.py`, so the app behaves the same when launched from anywhere or after the project directory is moved.
 
+### Chunk only: inspect the slices before indexing
+
+An upload can run in **chunk-only** mode (`mode=chunk` on `POST /api/documents`).
+The document is parsed and split, but no vector is generated and no graph is
+written. The row shows as "chunked" and offers three actions:
+
+| Action | Endpoint | Result |
+|---|---|---|
+| Preview slices | `GET /api/documents/{id}/chunkset` | Per-slice text, page and heading, right in the page |
+| Download slices | `GET /api/documents/{id}/chunkset/download` | ZIP: `chunks.md` (readable), `chunks.jsonl` (structured), `text.txt`, `manifest.json` |
+| Write to the vector store | `POST /api/documents/{id}/materialize` | Indexes the stored slices without re-parsing the original |
+
+Every slice in `chunks.md` is preceded by one HTML comment carrying its index,
+page and heading (`<!-- chunk index=3 page=12 section="3.2 ..." -->`): the body
+stays readable and the comment is the machine contract (`chunking.parse_markdown`
+recovers the slices losslessly). Splitting uses the chosen engine's own chunker —
+characters for the native engine, tokens for LightRAG — so the download is the
+same document that would be indexed.
+
+`materialize`'s `mode` only matters for LightRAG: `vectors` writes chunks and
+vectors only (fast, the same retrievable-slice result the native engine gives),
+`graph` also extracts entities and relations (at least one LLM call per chunk).
+A native document has only the vector path.
+
+
 ### A relocatable virtual environment
 
 A plain uv `.venv` embeds absolute paths and breaks when the project is copied. To ship the environment with the code, rebuild it in relocatable mode:

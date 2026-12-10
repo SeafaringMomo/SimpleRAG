@@ -23,8 +23,9 @@ simplerag/             the application package
   logging_config.py    logging setup
   core/                model_registry, usage_store (SQLite ledger), settings_store, object_store
   parsing/             document_parser (unified document schema), mineru_client
-  services/            embedding, documents, conversions, chat, lightrag_bridge /
-                       lightrag_engine / lightrag_ingest
+  services/            embedding, chunking (per-engine splitters), chunksets
+                       (stored slices), documents, conversions, chat,
+                       lightrag_bridge / lightrag_engine / lightrag_ingest
   clients/             outbound adapters: gateway client + direct SDK fallback
   api/                 app.py (assembly) + routes/ (split by domain)
 web/                   frontend static files, mounted at /web (no build step)
@@ -74,6 +75,18 @@ engine → storage map: `native` writes `MINIO_BUCKET` + `MILVUS_COLLECTION`,
 reindex and delete all branch on the `engine` column of the document row, and the
 workbench chunk sizes are characters while LightRAG's are tokens — never copy one
 into the other.
+
+**Chunking is a step of its own.** `services/chunking.py` holds the only two
+splitters: the workbench character chunker and LightRAG's own
+`chunking_by_fixed_token` (with its `TiktokenTokenizer` and its pre-chunk text
+normalisation). Never re-implement either — a lookalike tokenizer would make the
+downloaded slices differ from the indexed ones. `services/chunksets.py` stores the
+result as `chunksets/<doc_id>/{chunks.md,chunks.jsonl,text.txt,manifest.json}` in
+the engine's own bucket, and `documents.build_chunk_set` leaves the row `chunked`
+(which chat's `status='ready'` filter already excludes). `documents.materialize_document`
+indexes those slices later without re-parsing the original: native embeds the
+stored slices, LightRAG re-runs its chunker on the stored `text.txt` with
+`skip_kg=<mode is vectors>`.
 
 **LightRAG is asynchronous, the service layer is synchronous.** `LightRAGEngine`
 owns one event-loop thread and submits coroutines to it with

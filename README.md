@@ -73,6 +73,20 @@ cd ../rag_mcp && uv sync && .venv/bin/python -m rag_mcp.gateway.main
 
 工作目录无关：`web/`、`data/`、`logs/` 与 `.env` 都由 `simplerag/paths.py` 按包位置定位，从任意目录启动、或把整个项目目录搬走后都指向同一处。
 
+### 仅切分：先看切片，再决定入库
+
+上传时可把「处理模式」选为**仅切分**（接口是 `POST /api/documents` 的 `mode=chunk`）。文档只被解析和切分，不会生成向量，也不会写图谱；列表里状态为「已切分」，并多出三个操作：
+
+| 操作 | 接口 | 结果 |
+|---|---|---|
+| 预览切片 | `GET /api/documents/{id}/chunkset` | 在页面里逐片查看正文、页码与所属章节 |
+| 下载切片 | `GET /api/documents/{id}/chunkset/download` | ZIP：`chunks.md`（可直接阅读）、`chunks.jsonl`（结构化）、`text.txt`、`manifest.json` |
+| 写入向量库 | `POST /api/documents/{id}/materialize` | 用已保存的切片入库，不重新解析原文件 |
+
+`chunks.md` 每片前面有一行 HTML 注释记录序号、页码和章节（`<!-- chunk index=3 page=12 section="3.2 ..." -->`）：正文连续可读，而注释就是机器契约（`chunking.parse_markdown` 可无损还原）。切分用的是所选引擎自己的切分器——原生按字符，LightRAG 按 token——所以下载到的切片与真正入库的切片一致。
+
+`materialize` 的 `mode` 只对 LightRAG 有意义：`vectors` 只写向量（快，与原生引擎同样只产生可检索片段），`graph` 额外抽取实体与关系（每片至少一次 LLM 调用）。原生文档只有向量一种路径。
+
 ### 可迁移的虚拟环境
 
 uv 默认的 `.venv` 内含绝对路径，整包拷贝后会失效。需要连 venv 一起迁移时，用可重定位模式重建：
