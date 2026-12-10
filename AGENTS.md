@@ -9,7 +9,7 @@ source text — a **native** chunk store (chunk → embed → Milvus) and an opt
 vectors).
 
 Storage (Milvus, MinIO) is reached through an **MCP gateway**, which is a
-separate service in its own repository (`rag_mcp`, checked out beside this one).
+separate service in its own repository (`rag-store`, checked out beside this one).
 This repository never imports that package: it holds only the client side
 (`simplerag/clients/`) and the connection settings.
 
@@ -39,7 +39,7 @@ LightRAG/              upstream checkout, editable-installed, git-ignored (NOT r
 ```
 
 `pyproject.toml` packages only `simplerag` and declares only this app's entry
-point. The MCP services, gateway and their tests live in the sibling `rag_mcp`
+point. The storage gateway and its tests live in the sibling `rag-store`
 repository (its own `.env`, `pyproject.toml`, and `mcp-gateway` entry point).
 
 ## Commands
@@ -56,9 +56,10 @@ The virtualenv is `.venv` in the project root. It has **no pip**; install with
 
 Optional extras: `uv sync --extra lightrag`, `uv sync --extra dev`.
 
-The MCP gateway is started from its own checkout (`cd ../rag_mcp`, then
-`.venv/bin/python -m rag_mcp.gateway.main` or `mcp-gateway`). With
-`MCP_STORAGE_MODE=gateway` (the default) the gateway must be running before an
+The storage gateway is started from its own checkout (`cd ../rag_mcp`, then
+`.venv/bin/python -m rag_store.gateway.main` or `rag-store`), with
+`RAG_STORE_MCP_ENABLED=true` because this client uses its MCP mounts. With
+`RAG_STORE_STORAGE_MODE=gateway` (the default) it must be running before an
 upload; `direct` falls back to the Milvus / MinIO SDKs.
 
 ## Architecture notes
@@ -94,15 +95,17 @@ owns one event-loop thread and submits coroutines to it with
 guard raises instead of deadlocking.
 
 **Storage crosses a process boundary.** The gateway serves bearer tokens and an
-unencrypted consent form (`MCP_AUTH_MODE=oauth`) and refuses a non-loopback bind;
-remote access needs a TLS-terminating reverse proxy in front. The workbench reads
-`MCP_GATEWAY_URL` (or host/port), `MCP_AUTH_MODE`, `MCP_DEV_TOKEN` and
-`MCP_MAX_INLINE_KB` from its own `.env`; those values must match the gateway's.
+unencrypted consent form, so remote access needs a TLS-terminating reverse proxy
+in front (`RAG_STORE_AUTH_MODE=oauth` plus an explicit public-bind opt-in). The
+workbench reads
+`RAG_STORE_PUBLIC_URL` (or host/port), `RAG_STORE_AUTH_MODE`,
+`RAG_STORE_DEV_TOKEN` and `RAG_STORE_MAX_INLINE_KB` from its own `.env`; those
+values must match the gateway's (the names are the gateway's own).
 
-**Two servers need one workspace.** The workbench and the gateway both read
-`data/usage.sqlite3` and write SQLite of their own; the gateway keeps its OAuth
-tokens in `data/mcp_oauth.sqlite3` and its audit trail in
-`data/mcp_audit.sqlite3`.
+**The gateway no longer shares the workbench's database.** Its audit log and
+OAuth store live beside each other inside the gateway's own
+`RAG_STORE_AUDIT_DATABASE` directory (`audit.sqlite3` and `oauth.sqlite3`), and
+this repository's `data/usage.sqlite3` is the workbench's own ledger.
 
 **The WebUI is plain ES modules, one file per page.** `web/app.js` is the shell
 (tabs, theme, refresh) and imports each feature module; a module never imports
@@ -118,9 +121,9 @@ escaping it — never insert model text with `innerHTML` unescaped.
 `.env` (git-ignored) is the source of truth; `.env.example` is the template and
 must be updated whenever a knob is added. Key groups: server (HOST/PORT/CORS),
 models (`CHAT_MODEL`, `EMBEDDING_MODEL`, `MODELS`), chunking, storage (Milvus /
-MinIO), MCP connection (`MCP_STORAGE_MODE`, `MCP_GATEWAY_URL`,
-`MCP_GATEWAY_HOST`/`MCP_GATEWAY_PORT`, `MCP_AUTH_MODE`, `MCP_DEV_TOKEN`,
-`MCP_MAX_INLINE_KB`), LightRAG (`LIGHTRAG_VECTOR_STORAGE`,
+MinIO), gateway connection (`RAG_STORE_STORAGE_MODE`, `RAG_STORE_PUBLIC_URL`,
+`RAG_STORE_GATEWAY_HOST`/`RAG_STORE_GATEWAY_PORT`, `RAG_STORE_AUTH_MODE`,
+`RAG_STORE_DEV_TOKEN`, `RAG_STORE_MAX_INLINE_KB`), LightRAG (`LIGHTRAG_VECTOR_STORAGE`,
 `LIGHTRAG_WORKSPACE`, `LIGHTRAG_CHUNK_TOKEN_SIZE`, `MINIO_BUCKET_LIGHTRAG`,
 `DEFAULT_ENGINE`).
 
@@ -149,7 +152,7 @@ repository's `.env`.
   pin for every bug fix; extend an existing test before adding a new one.
 - Prefer contract tests with fakes over live services. The LightRAG suite stubs
   LightRAG, and the gateway-client tests stub the MCP session, so no Milvus or
-  MinIO is needed. The gateway's own suites live in the `rag_mcp` repository.
+  MinIO is needed. The gateway's own suites live in the `rag-store` repository.
 - A change to a storage client, the model bridge or the gateway is verified live
   once by hand; the suite pins the contract, not the provider.
 - Every test must assert an observable outcome and must be able to fail.

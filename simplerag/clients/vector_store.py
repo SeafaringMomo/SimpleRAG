@@ -5,8 +5,8 @@ collection, write a document's chunks, delete them, search — while the transpo
 is now the gateway. Vectors cross the boundary as base64 float32, so the REST/MCP
 payload stays compact and dimension-checked on the far side.
 
-Storage mode (`MCP_STORAGE_MODE`) decides whether these calls go to the gateway
-or to the local Milvus SDK. `gateway` is the default; `direct` keeps the
+Storage mode (`RAG_STORE_STORAGE_MODE`) decides whether these calls go to the
+gateway or to the local Milvus SDK. `gateway` is the default; `direct` keeps the
 pre-gateway path available for a Milvus that the gateway cannot reach.
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ from simplerag.clients.gateway import (GatewayClient, GatewayError,
 
 logger = logging.getLogger(__name__)
 
-MODE_ENV = "MCP_STORAGE_MODE"
+MODE_ENV = "RAG_STORE_STORAGE_MODE"
 
 
 def storage_mode() -> str:

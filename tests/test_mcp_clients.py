@@ -172,30 +172,29 @@ def test_remove_skips_empty_key(client, session) -> None:
 
 # ------------------------------------------------------------- routing
 def test_storage_mode_defaults_to_gateway(monkeypatch) -> None:
-    monkeypatch.delenv("MCP_STORAGE_MODE", raising=False)
+    monkeypatch.delenv("RAG_STORE_STORAGE_MODE", raising=False)
     assert vector_store.storage_mode() == "gateway"
 
 
 def test_unknown_storage_mode_falls_back_to_gateway(monkeypatch) -> None:
-    monkeypatch.setenv("MCP_STORAGE_MODE", "nonsense")
+    monkeypatch.setenv("RAG_STORE_STORAGE_MODE", "nonsense")
     assert vector_store.storage_mode() == "gateway"
 
 
 def test_direct_mode_is_selectable(monkeypatch) -> None:
-    monkeypatch.setenv("MCP_STORAGE_MODE", "direct")
+    monkeypatch.setenv("RAG_STORE_STORAGE_MODE", "direct")
     assert vector_store.storage_mode() == "direct"
     assert object_store.storage_mode() == "direct"
 
 
 def test_gateway_url_honours_override(monkeypatch) -> None:
-    """`MCP_GATEWAY_URL` wins over the host/port pair, for a proxy or tunnel."""
+    """An explicit `RAG_STORE_PUBLIC_URL` wins over the host/port pair."""
     import dataclasses
 
     from simplerag.config import settings
 
     monkeypatch.setattr(gateway, "settings", dataclasses.replace(
-        settings, mcp_gateway_url="http://proxy:9000/", mcp_gateway_host="",
-        mcp_public_url=""))
+        settings, gateway_url="http://proxy:9000/", gateway_host=""))
     assert gateway.gateway_url("vector") == "http://proxy:9000/mcp/vector"
 
 
@@ -205,6 +204,6 @@ def test_gateway_url_defaults_to_host_and_port(monkeypatch) -> None:
     from simplerag.config import settings
 
     monkeypatch.setattr(gateway, "settings", dataclasses.replace(
-        settings, mcp_gateway_url="", mcp_public_url="",
-        mcp_gateway_host="10.0.0.5", mcp_gateway_port=1578))
+        settings, gateway_url="",
+        gateway_host="10.0.0.5", gateway_port=1578))
     assert gateway.gateway_url("object") == "http://10.0.0.5:1578/mcp/object"

@@ -1,6 +1,6 @@
 # SimpleRAG — 模型与 RAG 工作台
 
-面向单用户的 FastAPI Web 原型：OpenAI 兼容模型连通检查与聊天、BGE 向量调用、MinerU/MarkItDown 文档解析与批量转换、**LightRAG 图谱增强检索**、Milvus 向量检索、MinIO 原件存储、SQLite Token 用量账本。存储读写经独立的 `rag_mcp` MCP 网关服务，本仓库只保留客户端。
+面向单用户的 FastAPI Web 原型：OpenAI 兼容模型连通检查与聊天、BGE 向量调用、MinerU/MarkItDown 文档解析与批量转换、**LightRAG 图谱增强检索**、Milvus 向量检索、MinIO 原件存储、SQLite Token 用量账本。存储读写经独立的 `rag-store` 存储网关，本仓库只保留客户端。
 
 > 当前为测试阶段版本：`v0.1.0`。English documentation: [README.en.md](README.en.md)
 
@@ -50,7 +50,7 @@
 cp .env.example .env      # 然后填写 AI_API_KEY 与各远程服务地址
 ```
 
-**.env.example 与 .env 结构一一对应，按「模型服务 / Milvus·MinIO / MinerU / Neo4j / LightRAG / MCP 网关 / 本机运行」分段；模板中所有密码与密钥均为空或占位值。`.env` 含密钥，**不要提交到任何仓库或外部服务**；仓库只保留 `.env.example`。网关（`rag_mcp` 仓库）有自己的一份 `.env`，两边共享的键（`MCP_AUTH_MODE`、`MCP_DEV_TOKEN`、端口）需要保持一致。
+**.env.example 与 .env 结构一一对应，按「模型服务 / Milvus·MinIO / MinerU / Neo4j / LightRAG / 存储网关 / 本机运行」分段；模板中所有密码与密钥均为空或占位值。`.env` 含密钥，**不要提交到任何仓库或外部服务**；仓库只保留 `.env.example`。网关（`rag-store` 仓库）有自己的一份 `.env`，两边共享的键（`RAG_STORE_AUTH_MODE`、`RAG_STORE_DEV_TOKEN`、端口）需要保持一致。
 
 ## 启动
 
@@ -61,13 +61,17 @@ uv sync                      # 按 pyproject.toml 建 .venv 并装依赖
 uv run python app.py         # 或 uv run simplerag
 ```
 
-存储读写默认经 MCP 网关，所以**先把网关跑起来**（它在 `rag_mcp` 仓库，是一个独立服务）：
+存储读写默认经存储网关，所以**先把网关跑起来**（它在 `rag-store` 仓库，是一个独立服务）：
 
 ```bash
-cd ../rag_mcp && uv sync && .venv/bin/python -m rag_mcp.gateway.main
+cd ../rag_mcp && docker run --rm -p 127.0.0.1:8765:8765 rag-store
+# 或从源码：cd ../rag_mcp && .venv/bin/python -m rag_store.gateway.main
 ```
 
-只想直连 Milvus / MinIO 时，可在 `.env` 设 `MCP_STORAGE_MODE=direct`，这样不必启动网关。
+网关默认只提供 REST（`/v1`）。本仓库的客户端目前走网关的 MCP 挂载，因此网关需以
+`RAG_STORE_MCP_ENABLED=true` 启动。
+
+只想直连 Milvus / MinIO 时，可在 `.env` 设 `RAG_STORE_STORAGE_MODE=direct`，这样不必启动网关。
 
 打开 `http://127.0.0.1:8000`（地址与端口由 `.env` 的 `HOST` / `PORT` 决定），API 文档在 `/docs`。
 
@@ -217,31 +221,41 @@ LightRAG 自己读取的键（`config.py` 不读）另有一组，键名与本�
 
 **图谱数据来自 LightRAG 引擎**：原生引擎只写 chunk 向量，不产生实体关系图，所以知识图谱页只反映 `lightrag` 引擎入库的文档。
 
-## MCP 存储服务（独立仓库）
+## 存储网关（独立仓库）
 
-Milvus 与 MinIO 的读写封装成 MCP 工具，由 **独立的 `rag_mcp` 仓库**提供，不再放在本仓库内。工作台通过 gateway 走 HTTP 调用，自身不持有 MinIO 凭据，也不 import `rag_mcp`。
+Milvus 与 MinIO 的读写由 **独立的 `rag-store` 仓库**提供：那是数据库与 RAG 应用
+之间的网关，对外主接口是 REST（`/v1`），另有 MCP 挂载供 MCP 原生客户端使用。
+工作台通过 HTTP 调用它，自身不持有 MinIO 凭据，也不 import 它。
 
 启动顺序（网关必须先起）：
 
 ```bash
-# 1. 网关（在 rag_mcp 仓库里）
-cd ../rag_mcp && .venv/bin/python -m rag_mcp.gateway.main
+# 1. 网关（在 rag-store 仓库里），MCP 挂载需显式开启
+cd ../rag_mcp
+RAG_STORE_MCP_ENABLED=true .venv/bin/python -m rag_store.gateway.main
 
 # 2. 工作台
 .venv/bin/python app.py
 ```
 
-网关默认 `127.0.0.1:8765`，挂载 `/mcp/vector` 与 `/mcp/object`，另有 `/healthz`、`/metrics`，以及给非 MCP 栈用的 `/v1` REST 接口。
+网关默认 `127.0.0.1:8765`，提供 `/v1`、`/healthz`、`/metrics`；开启 MCP 后另有
+`/mcp/vector`、`/mcp/object`、`/mcp/graph`。
 
-工作台这边只读 `.env` 里「MCP 网关」段的连接值（`MCP_GATEWAY_URL` 或 `MCP_GATEWAY_HOST`/`MCP_GATEWAY_PORT`、`MCP_AUTH_MODE`、`MCP_DEV_TOKEN`、`MCP_MAX_INLINE_KB`），**这些值必须与网关的 `.env` 一致**。`MCP_STORAGE_MODE=gateway`（默认）经网关读写存储，`direct` 回退为直连 Milvus / MinIO SDK。
+工作台只读 `.env` 里「存储网关」段的连接值（`RAG_STORE_PUBLIC_URL` 或
+`RAG_STORE_GATEWAY_HOST`/`RAG_STORE_GATEWAY_PORT`、`RAG_STORE_AUTH_MODE`、
+`RAG_STORE_DEV_TOKEN`、`RAG_STORE_MAX_INLINE_KB`），**这些值必须与网关的 `.env`
+一致**。`RAG_STORE_STORAGE_MODE=gateway`（默认）经网关读写存储，`direct` 回退为
+直连 Milvus / MinIO SDK。
 
-应用侧实现在 `simplerag/clients/`：`gateway.py` 负责会话、鉴权与错误分类，`vector_store.py` / `object_store.py` 提供与直连时等价的动词。向量以 base64 float32 传输；对象超过内联上限时自动改为预签名直传/直取。
+应用侧实现在 `simplerag/clients/`：`gateway.py` 负责会话、鉴权与错误分类，
+`vector_store.py` / `object_store.py` 提供与直连时等价的动词。向量以 base64
+float32 传输；对象超过内联上限时自动改为预签名直传/直取。
 
-工具清单、`/v1` 路由、鉴权流程与错误语义见 `rag_mcp` 仓库的 `README.md` 与 `INTERFACE.md`。
+接口契约见 `rag-store` 仓库的 `README.md` 与 `docs/API.md`。
 
 ## 开发说明
 
-导入统一用包内绝对路径（如 `from simplerag.config import settings`），不用相对导入，也不依赖 `sys.path` 或软链。工作台不 import `rag_mcp`，只通过 gateway 的 HTTP 接口访问存储服务。
+导入统一用包内绝对路径（如 `from simplerag.config import settings`），不用相对导入，也不依赖 `sys.path` 或软链。工作台不 import `rag_store`，只通过 gateway 的 HTTP 接口访问存储服务。
 
 ```bash
 uv run python app.py            # 或

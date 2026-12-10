@@ -1,6 +1,6 @@
 """Object storage facade: direct MinIO SDK or MCP gateway.
 
-Two backends behind one small set of verbs, chosen by `MCP_STORAGE_MODE`:
+Two backends behind one small set of verbs, chosen by `RAG_STORE_STORAGE_MODE`:
 
 * `gateway` (default) — through the MCP object service, so the workbench never
   holds MinIO credentials for routine reads and writes;
@@ -19,7 +19,7 @@ from simplerag.config import settings
 
 
 def storage_mode() -> str:
-    mode = os.getenv("MCP_STORAGE_MODE", "gateway").strip().lower()
+    mode = os.getenv("RAG_STORE_STORAGE_MODE", "gateway").strip().lower()
     return mode if mode in {"gateway", "direct"} else "gateway"
 
 

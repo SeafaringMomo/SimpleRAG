@@ -1,8 +1,11 @@
-"""HTTP client for the MCP gateway.
+"""HTTP client for the storage gateway.
 
-The application calls the gateway's MCP services instead of the Milvus and MinIO
-SDKs directly. The gateway speaks Streamable HTTP; this module handles the parts
-that would otherwise leak into every caller:
+The application calls the gateway's MCP mounts instead of the Milvus and MinIO
+SDKs directly. Those mounts are a compatibility adapter on the gateway side and
+must be enabled there (`RAG_STORE_MCP_ENABLED=true`); the gateway's primary and
+preferred interface is REST at `/v1`, which this module does not use yet.
+
+This module handles the parts that would otherwise leak into every caller:
 
 * one session per client, opened lazily and re-opened if the server restarts;
 * bearer-token auth and RFC 6750 error surfacing;
@@ -11,7 +14,7 @@ that would otherwise leak into every caller:
 
 The gateway is a separate service with its own repository, so this module reads
 only the connection values (base URL, auth mode, token) from the workbench's own
-`settings` — it never imports the `rag_mcp` package.
+`settings` — it never imports the `rag_store` package.
 """
 from __future__ import annotations
 
@@ -48,11 +51,11 @@ class GatewayToolError(GatewayError):
 def gateway_url(service: str) -> str:
     """Base URL of one mounted MCP service, e.g. `<base>/mcp/vector`.
 
-    `MCP_GATEWAY_URL` overrides host/port wholesale — useful when the gateway is
+    `RAG_STORE_PUBLIC_URL` overrides host/port wholesale — useful when the gateway is
     reached through a different address than the settings file records (a reverse
     proxy, a tunnel, or a test server on another port).
     """
-    return f"{settings.mcp_base_url}/mcp/{service}"
+    return f"{settings.gateway_base_url}/mcp/{service}"
 
 
 class GatewayClient:
@@ -80,11 +83,11 @@ class GatewayClient:
     def token(self) -> str:
         if self._token is not None:
             return self._token
-        if settings.mcp_auth_mode.lower() != "dev":
+        if settings.gateway_auth_mode.lower() != "dev":
             raise GatewayAuthError(
                 "gateway runs in oauth mode; a bearer token must be supplied or "
                 "fetched through the authorization flow")
-        return settings.mcp_dev_token
+        return settings.gateway_dev_token
 
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
         if self._loop is None:

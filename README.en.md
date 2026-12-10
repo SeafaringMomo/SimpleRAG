@@ -1,6 +1,6 @@
 # SimpleRAG — Model & RAG Workbench
 
-A single-user FastAPI web prototype: OpenAI-compatible model health checks and chat, BGE embeddings, MinerU/MarkItDown document parsing and batch conversion, **LightRAG graph-augmented retrieval**, Milvus vector search, MinIO object storage, and a SQLite token usage ledger. Storage IO goes through the separate `rag_mcp` MCP gateway service; this repository keeps only the client side.
+A single-user FastAPI web prototype: OpenAI-compatible model health checks and chat, BGE embeddings, MinerU/MarkItDown document parsing and batch conversion, **LightRAG graph-augmented retrieval**, Milvus vector search, MinIO object storage, and a SQLite token usage ledger. Storage IO goes through the separate `rag-store` storage gateway; this repository keeps only the client side.
 
 > Current testing-stage version: `v0.1.0`. Chinese documentation: [README.md](README.md).
 
@@ -61,14 +61,18 @@ uv sync                      # creates .venv and installs from pyproject.toml
 uv run python app.py         # or: uv run simplerag
 ```
 
-Storage IO goes through the MCP gateway by default, so **start the gateway first**
-(it lives in the separate `rag_mcp` repository):
+Storage IO goes through the storage gateway by default, so **start the gateway first**
+(it lives in the separate `rag-store` repository):
 
 ```bash
-cd ../rag_mcp && uv sync && .venv/bin/python -m rag_mcp.gateway.main
+cd ../rag_mcp && docker run --rm -p 127.0.0.1:8765:8765 rag-store
+# or from source: .venv/bin/python -m rag_store.gateway.main
 ```
 
-To talk to Milvus / MinIO directly instead, set `MCP_STORAGE_MODE=direct` in
+The gateway serves REST (`/v1`) by default. This repository's client still uses
+its MCP mounts, so start it with `RAG_STORE_MCP_ENABLED=true`.
+
+To talk to Milvus / MinIO directly instead, set `RAG_STORE_STORAGE_MODE=direct` in
 `.env`; the gateway is then not needed.
 
 Open `http://127.0.0.1:8000` (host and port come from `HOST` / `PORT` in `.env`); the API docs are at `/docs`.
@@ -250,13 +254,13 @@ vectors, so the Knowledge Graph page reflects documents indexed with `lightrag`.
 
 ## MCP storage service (separate repository)
 
-Milvus and MinIO are exposed as MCP tools by the **separate `rag_mcp` repository**, not by this one. The workbench calls them over HTTP through the gateway: it holds no MinIO credentials and never imports `rag_mcp`.
+Milvus and MinIO are served by the **separate `rag-store` repository**, a storage gateway whose primary interface is REST (`/v1`) with MCP mounts for MCP-native clients. The workbench calls it over HTTP: it holds no MinIO credentials and never imports the gateway package.
 
 Start order (the gateway must come first):
 
 ```bash
-# 1. gateway, from the rag_mcp repository
-cd ../rag_mcp && .venv/bin/python -m rag_mcp.gateway.main
+# 1. gateway, from the rag-store repository (MCP mounts must be enabled)
+cd ../rag_mcp && RAG_STORE_MCP_ENABLED=true .venv/bin/python -m rag_store.gateway.main
 
 # 2. the workbench
 .venv/bin/python app.py
@@ -264,7 +268,7 @@ cd ../rag_mcp && .venv/bin/python -m rag_mcp.gateway.main
 
 The gateway listens on `127.0.0.1:8765` by default, mounting `/mcp/vector` and `/mcp/object`, plus `/healthz`, `/metrics` and a `/v1` REST surface for stacks that do not speak MCP.
 
-The workbench reads only the connection values from its own `.env` (`MCP_GATEWAY_URL` or `MCP_GATEWAY_HOST`/`MCP_GATEWAY_PORT`, `MCP_AUTH_MODE`, `MCP_DEV_TOKEN`, `MCP_MAX_INLINE_KB`), and **those must match the gateway's `.env`**. `MCP_STORAGE_MODE=gateway` (the default) routes storage through the gateway; `direct` falls back to the Milvus / MinIO SDKs.
+The workbench reads only the connection values from its own `.env` (`RAG_STORE_PUBLIC_URL` or `RAG_STORE_GATEWAY_HOST`/`RAG_STORE_GATEWAY_PORT`, `RAG_STORE_AUTH_MODE`, `RAG_STORE_DEV_TOKEN`, `RAG_STORE_MAX_INLINE_KB`), and **those must match the gateway's `.env`**. `RAG_STORE_STORAGE_MODE=gateway` (the default) routes storage through the gateway; `direct` falls back to the Milvus / MinIO SDKs.
 
 The application side lives in `simplerag/clients/`: `gateway.py` owns sessions, auth and error classification; `vector_store.py` / `object_store.py` expose the same verbs the direct path did. Vectors travel as base64 float32, and objects above the inline limit switch to a presigned upload/download automatically.
 
@@ -272,7 +276,7 @@ The tool list, `/v1` routes, auth flow and error semantics live in that reposito
 
 ## Development notes
 
-Imports use package-absolute paths (`from simplerag.config import settings`) — no relative imports, no `sys.path` tricks, no symlink shims. The workbench does not import `rag_mcp`; it reaches the storage services through the gateway's HTTP interface.
+Imports use package-absolute paths (`from simplerag.config import settings`) — no relative imports, no `sys.path` tricks, no symlink shims. The workbench does not import `rag_store`; it reaches storage through the gateway's HTTP interface.
 
 ```bash
 uv run python app.py            # or

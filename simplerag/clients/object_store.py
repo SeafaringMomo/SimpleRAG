@@ -26,7 +26,7 @@ def _client() -> GatewayClient:
 
 def storage_mode() -> str:
     """`gateway` (default) or `direct` — mirrors the vector client's switch."""
-    mode = os.getenv("MCP_STORAGE_MODE", "gateway").strip().lower()
+    mode = os.getenv("RAG_STORE_STORAGE_MODE", "gateway").strip().lower()
     return mode if mode in {"gateway", "direct"} else "gateway"
 
 
@@ -37,10 +37,10 @@ def bucket() -> str:
 def _inline_limit() -> int:
     """Bytes below which an upload goes inline rather than through presign.
 
-    The gateway's own ceiling is `MCP_MAX_INLINE_KB`; the workbench mirrors it so
+    The gateway's own ceiling is `RAG_STORE_MAX_INLINE_KB`; the workbench mirrors it so
     it can pick the path without asking the gateway first.
     """
-    return settings.mcp_max_inline_kb * 1024
+    return settings.gateway_max_inline_kb * 1024
 
 
 def ensure_bucket(bucket_name: str | None = None) -> str:
