@@ -22,9 +22,9 @@ dependencies = [
     "pymupdf>=1.24",
     "pymilvus>=2.5,<3",
     "minio>=7.2,<8",
-    # The workbench talks to the MCP gateway over the MCP SDK, so the client
-    # side is a runtime dependency. The gateway and its services live in the
-    # separate rag_mcp repository and are not packaged here.
+    # The workbench talks to the storage gateway over the MCP SDK, so the client
+    # side is a runtime dependency. The gateway and its backends live in the
+    # separate rag-store repository and are not packaged here.
     "mcp>=2.3,<3",
 ]
 
@@ -33,14 +33,12 @@ dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",
 ]
-# Graph-augmented retrieval. Optional: the workbench runs without it using the
-# native chunk store, and `LightRAGEngine` raises `LightRAGUnavailable` if the
-# package is absent while the engine is selected.
-lightrag = [
-    "lightrag-hku>=1.5.9,<2",
-]
+# LightRAG is deliberately NOT a dependency. It is a sibling checkout under the
+# project root (`LightRAG/`) imported at runtime by
+# `simplerag.services.lightrag_runtime`; the workbench only needs the `lightrag`
+# package, not its server entry point or web UI. See AGENTS.md.
 
-# The application package only. The MCP storage layer (`rag_mcp`) is a separate
+# The application package only. The storage layer (`rag-store`) is a separate
 # service with its own repository, `.env` and entry point; the workbench reaches
 # it over HTTP through the gateway.
 [tool.hatch.build.targets.wheel]

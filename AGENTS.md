@@ -23,19 +23,24 @@ simplerag/             the application package
   logging_config.py    logging setup
   core/                model_registry, usage_store (SQLite ledger), settings_store, object_store
   parsing/             document_parser (unified document schema), mineru_client
-  services/            embedding, chunking (per-engine splitters), chunksets
-                       (stored slices), documents, conversions, chat,
-                       lightrag_bridge / lightrag_engine / lightrag_ingest
+  services/            split (upload → parse → chunk → stage), ai_chunking
+                       (anchor-based semantic splitter), qa (question/answer pairs),
+                       staging (local chunk-set store), ingest (target profiles +
+                       engine pool), chunking, documents, conversions, chat,
+                       lightrag_runtime, lightrag_bridge / lightrag_engine /
+                       lightrag_ingest
   clients/             outbound adapters: gateway client + direct SDK fallback
-  api/                 app.py (assembly) + routes/ (split by domain)
-web/                   frontend static files, mounted at /web (no build step)
-  app.js               shell: tabs, theme, refresh, module registry
-  core.js              shared helpers (fetch, escaping, badges, dialogs, toasts)
-  documents.js graph.js conversions.js chat.js usage.js storage.js   one module per page
-  style.css            design tokens + shared components; docs/graph/chat.css per page
+  api/                 app.py (assembly) + routes/ (split by domain; split, ingest,
+                       settings are the two-page flow)
+webui/                 React 19 + TypeScript UI, built to dist/ and served at /
+  src/api/             client.ts (the only fetch boundary), endpoints.ts, types.ts
+  src/components/      Shell + shared ui; split/ and ingest/ hold page-specific parts
+  src/pages/           one file per page
+  src/styles/          tokens.css + app.css
+web/                   legacy zero-build ES modules, still served at /web and /legacy
 scripts/               operational notebooks
 tests/
-LightRAG/              upstream checkout, editable-installed, git-ignored (NOT repo code)
+LightRAG/              upstream checkout, imported from sys.path at runtime, git-ignored
 ```
 
 `pyproject.toml` packages only `simplerag` and declares only this app's entry
@@ -54,9 +59,22 @@ The virtualenv is `.venv` in the project root. It has **no pip**; install with
 .venv/bin/python app.py                       # same app, launcher path
 ```
 
-Optional extras: `uv sync --extra lightrag`, `uv sync --extra dev`.
+Optional extras: `uv sync --extra dev`.
 
-The storage gateway is started from its own checkout (`cd ../rag_mcp`, then
+LightRAG is not a dependency: `services/lightrag_runtime.py` imports it from the
+sibling `LightRAG/` checkout (an installed `lightrag` package wins if present).
+`scripts/slim_lightrag.sh` trims the checkout's server UI, tests and examples.
+
+Frontend (needs Node 20+):
+
+```bash
+cd webui && npm install
+npm run dev      # 5173, /api proxied to 8000
+npm run build    # dist/, picked up by FastAPI on the next start
+npm test         # vitest
+```
+
+The storage gateway is started from its own checkout (`cd ../rag-store`, then
 `.venv/bin/python -m rag_store.gateway.main` or `rag-store`), with
 `RAG_STORE_MCP_ENABLED=true` because this client uses its MCP mounts. With
 `RAG_STORE_STORAGE_MODE=gateway` (the default) it must be running before an
@@ -77,17 +95,43 @@ reindex and delete all branch on the `engine` column of the document row, and th
 workbench chunk sizes are characters while LightRAG's are tokens — never copy one
 into the other.
 
-**Chunking is a step of its own.** `services/chunking.py` holds the only two
+**Chunking is a step of its own.** `services/chunking.py` holds the two shared
 splitters: the workbench character chunker and LightRAG's own
 `chunking_by_fixed_token` (with its `TiktokenTokenizer` and its pre-chunk text
 normalisation). Never re-implement either — a lookalike tokenizer would make the
-downloaded slices differ from the indexed ones. `services/chunksets.py` stores the
-result as `chunksets/<doc_id>/{chunks.md,chunks.jsonl,text.txt,manifest.json}` in
-the engine's own bucket, and `documents.build_chunk_set` leaves the row `chunked`
-(which chat's `status='ready'` filter already excludes). `documents.materialize_document`
-indexes those slices later without re-parsing the original: native embeds the
-stored slices, LightRAG re-runs its chunker on the stored `text.txt` with
-`skip_kg=<mode is vectors>`.
+downloaded slices differ from the indexed ones.
+
+**The AI splitter returns positions, not text.** `services/ai_chunking.py` asks the
+model for verbatim anchors and locates them with `str.find` in the original, so
+model-generated text can never enter the index. An anchor that cannot be found is
+dropped and counted (`manifest.dropped_anchors`), never guessed; a failed window
+falls back to fixed splitting only when `AI_CHUNK_FALLBACK_FIXED` allows it.
+
+**Two chunk-set layouts exist.** The legacy upload path uses
+`services/chunksets.py` (in the engine's MinIO bucket); the split page uses
+`services/staging.py` (the same four artifacts under `data/staging/<doc_id>/`).
+New work goes through staging.
+
+**Split and ingest are separate steps, deliberately.** `services/split.py` writes
+`data/staging/<doc_id>/{chunks.jsonl,chunks.md,text.txt,manifest.json}` and the
+original; it touches no database and no gateway, so splitting works while storage
+is down. `services/ingest.py` then maps the three independent switches (MinIO,
+Milvus, Neo4j) to a profile — `full`, `vectors` (skip KG), `graph`
+(`NoopVectorDBStorage`) or `archive` — and is the only place that constructs an
+engine for a document. Both pages share the `jobs` / `job_items` / `job_steps`
+tables; never add a second progress mechanism.
+
+**Engine construction is serialised.** LightRAG reads `MILVUS_DB_NAME`,
+`NEO4J_DATABASE`, `MILVUS_WORKSPACE` and `NEO4J_WORKSPACE` while *constructing*
+storages, so `ingest.EnginePool` holds one global lock across set-env → construct
+→ restore, and keys engines by `(profile, milvus_database, neo4j_database,
+workspace)`. Never construct a `LightRAGEngine` outside the pool for an ingest.
+
+**Pre-chunked inserts go through LightRAG's `C` strategy.** The slices are
+registered by a content hash of their text and returned from `chunking_func` only
+for that insert, so the index holds exactly the downloaded slices and a concurrent
+document cannot receive them. Do not use `ainsert_custom_chunks` — it hardcodes
+`file_path="unknown_source"` and breaks citations.
 
 **LightRAG is asynchronous, the service layer is synchronous.** `LightRAGEngine`
 owns one event-loop thread and submits coroutines to it with
@@ -107,14 +151,17 @@ OAuth store live beside each other inside the gateway's own
 `RAG_STORE_AUDIT_DATABASE` directory (`audit.sqlite3` and `oauth.sqlite3`), and
 this repository's `data/usage.sqlite3` is the workbench's own ledger.
 
-**The WebUI is plain ES modules, one file per page.** `web/app.js` is the shell
-(tabs, theme, refresh) and imports each feature module; a module never imports
-another module, only `web/core.js`, and registers itself with
-`window.Workbench.register('<view>', {init})`. Every page renders into its own
-section, so modules can be changed independently. There is no bundler: keep
-imports relative and dependency-free. The graph page draws LightRAG's entity
-graph on a canvas, and the chat page renders model output Markdown after
-escaping it — never insert model text with `innerHTML` unescaped.
+**The WebUI is React + TypeScript, built by Vite.** `webui/src/api/client.ts` is
+the only module that calls `fetch`: every call resolves to a parsed body or throws
+`ApiError`, and downloads bypass JSON parsing. `endpoints.ts` has one function per
+endpoint — components never build URLs. Server data lives in react-query; only
+theme and toasts are global (zustand). `webui/dist/` is git-ignored and mounted at
+`/`; without a build the server falls back to the legacy `web/` shell, and unknown
+`/api/*` paths must stay 404 rather than return the HTML shell. Model output is
+rendered with `react-markdown` + `rehype-sanitize` — never `innerHTML`.
+
+The legacy ES-module UI in `web/` is kept at `/web` and `/legacy`; it is not
+developed further, so a change there needs a reason.
 
 ## Configuration
 
@@ -125,7 +172,14 @@ MinIO), gateway connection (`RAG_STORE_STORAGE_MODE`, `RAG_STORE_PUBLIC_URL`,
 `RAG_STORE_GATEWAY_HOST`/`RAG_STORE_GATEWAY_PORT`, `RAG_STORE_AUTH_MODE`,
 `RAG_STORE_DEV_TOKEN`, `RAG_STORE_MAX_INLINE_KB`), LightRAG (`LIGHTRAG_VECTOR_STORAGE`,
 `LIGHTRAG_WORKSPACE`, `LIGHTRAG_CHUNK_TOKEN_SIZE`, `MINIO_BUCKET_LIGHTRAG`,
-`DEFAULT_ENGINE`).
+`DEFAULT_ENGINE`, `LIGHTRAG_ENGINE_POOL_SIZE`), the split/ingest pipeline
+(`STAGING_DIR`, `AI_CHUNK_*`, `QA_*`).
+
+The split, AI-chunking, QA, MinerU and ingest-default values are also editable at
+runtime through `/api/settings/<group>` (`routes/settings.py` owns the group
+table, the ranges and the coercion). A value written there overrides `.env`
+without a restart; deleting the group restores the defaults. Add a knob to the
+group table *and* `.env.example` in the same change.
 
 The gateway's own settings (`MCP_PUBLIC_URL`, `MCP_DEV_SCOPES`,
 `MCP_ADMIN_PASSWORD`, `MCP_AUDIT_DATABASE`, storage endpoints) belong to its
@@ -156,6 +210,10 @@ repository's `.env`.
 - A change to a storage client, the model bridge or the gateway is verified live
   once by hand; the suite pins the contract, not the provider.
 - Every test must assert an observable outcome and must be able to fail.
+- New endpoints get a contract test in `tests/test_split_ingest_routes.py` and an
+  entry in the pinned surface list in `tests/test_api_surface.py`.
+- Frontend tests live beside the code (`webui/src/**/*.test.ts`); the fetch
+  boundary is pinned in `webui/src/test/client.test.ts`.
 
 ## Git
 

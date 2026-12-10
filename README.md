@@ -8,13 +8,14 @@
 
 | 页面 | 说明 |
 | --- | --- |
-| 总览 | 选择并保存默认 chat / embedding 模型；模型与 Milvus / MinIO / MinerU 连通状态；用量统计；两个引擎的切分方式与存储位置对照 |
-| 知识库 | 上传文档 → 保存原件 → 切分 → embedding → 写 Milvus，处理步骤可见；列表支持搜索、按状态/引擎筛选、排序、分页与多选删除；可重建索引 |
-| 知识图谱 | 浏览 LightRAG 从文档中抽取的实体关系图：按连接度列出实体、模糊搜索、点选实体展开子图；Canvas 力导向布局，支持缩放、拖拽、查看实体属性与关系 |
-| 文档转换 | MinerU 批量转换，产出统一 JSON（`schema: rag.document`）+ Markdown；转换后可「继续切分入库」或「下载 ZIP」 |
-| 问答 | Markdown 渲染、多轮对话（会话保存在浏览器本地）、来源与实体可折叠查看、可停止与重试；可在 `native`（原生向量检索）与 `lightrag`（LightRAG 图谱增强检索）两个引擎间切换，LightRAG 也会返回引用来源 |
-| Token 用量 | 按模型统计调用次数与 Token（含占比条形图）、任务构成、最近调用明细与筛选 |
-| 存储设置 | 在线修改 MinIO / Milvus 的 IP 与端口，一键跳转各自管理界面；同时展示两个引擎各自的 bucket |
+| 总览 | 流程入口与最近任务；本地暂存区占用；模型；Token 用量 |
+| 文档切分 | **独立页面**。上传 → 解析 → 切分，结果只写入本地暂存区，不建索引。迅速切分（固定 token）与 AI 辅助切分（模型识别语义断点）；可选生成问答对；可选 MinerU 解析并可下载解析产物；切片预览与 ZIP 下载 |
+| 文档入库 | **独立页面**。三个互相独立的开关：MinIO（原件与切片包）、Milvus（向量）、Neo4j（图谱）。可设置 bucket、Milvus 数据库 / workspace；Milvus collection 名由 LightRAG 决定，页面只读展示 |
+| 知识图谱 | 浏览 LightRAG 从文档中抽取的实体关系图：按连接度列出实体、模糊搜索、点选实体展开子图；Canvas 力导向布局（sigma + graphology），支持缩放、拖拽、查看实体属性 |
+| 知识问答 | Markdown 渲染、多轮对话、来源与实体可折叠查看；LightRAG 的检索模式可切换 |
+| 文档转换 | MinerU 批量转换，产出统一 JSON（`schema: rag.document`）+ Markdown；可下载 ZIP |
+| Token 用量 | 按模型统计调用次数与 Token、最近调用明细 |
+| 设置 | 切分 / AI 切分 / 问答对 / MinerU / 入库默认值五组；各页面的齿轮图标直接跳到对应分组 |
 
 ## 服务拓扑：外部组件均为远程服务
 
@@ -64,8 +65,8 @@ uv run python app.py         # 或 uv run simplerag
 存储读写默认经存储网关，所以**先把网关跑起来**（它在 `rag-store` 仓库，是一个独立服务）：
 
 ```bash
-cd ../rag_mcp && docker run --rm -p 127.0.0.1:8765:8765 rag-store
-# 或从源码：cd ../rag_mcp && .venv/bin/python -m rag_store.gateway.main
+cd ../rag-store && docker run --rm -p 127.0.0.1:8765:8765 rag-store
+# 或从源码：cd ../rag-store && .venv/bin/python -m rag_store.gateway.main
 ```
 
 网关默认只提供 REST（`/v1`）。本仓库的客户端目前走网关的 MCP 挂载，因此网关需以
@@ -77,19 +78,57 @@ cd ../rag_mcp && docker run --rm -p 127.0.0.1:8765:8765 rag-store
 
 工作目录无关：`web/`、`data/`、`logs/` 与 `.env` 都由 `simplerag/paths.py` 按包位置定位，从任意目录启动、或把整个项目目录搬走后都指向同一处。
 
-### 仅切分：先看切片，再决定入库
+### 两步流程：先切分，再入库
 
-上传时可把「处理模式」选为**仅切分**（接口是 `POST /api/documents` 的 `mode=chunk`）。文档只被解析和切分，不会生成向量，也不会写图谱；列表里状态为「已切分」，并多出三个操作：
+知识库拆成两个独立页面，切分与入库互不阻塞：**切分只写本地暂存区**（`data/staging/<doc_id>/`），
+因此切分不需要数据库，也不需要存储网关；入库页再决定写哪些存储。
 
-| 操作 | 接口 | 结果 |
-|---|---|---|
-| 预览切片 | `GET /api/documents/{id}/chunkset` | 在页面里逐片查看正文、页码与所属章节 |
-| 下载切片 | `GET /api/documents/{id}/chunkset/download` | ZIP：`chunks.md`（可直接阅读）、`chunks.jsonl`（结构化）、`text.txt`、`manifest.json` |
-| 写入向量库 | `POST /api/documents/{id}/materialize` | 用已保存的切片入库，不重新解析原文件 |
+| 步骤 | 页面 | 接口 | 产物 |
+|---|---|---|---|
+| 切分 | 文档切分 | `POST /api/split/jobs`（multipart） | `data/staging/<doc_id>/` 下的 `chunks.jsonl`、`chunks.md`、`text.txt`、`manifest.json` 与原件 |
+| 预览 | 文档切分 | `GET /api/split/documents/{id}/chunks` | 分页查看切片正文、页码与章节 |
+| 下载切片 | 文档切分 | `GET /api/split/documents/{id}/chunks.zip` | ZIP：切片三种格式 + manifest + 原件 + 解析产物 |
+| 问答对 | 文档切分 | `POST` / `GET /api/split/documents/{id}/qa`、`GET .../qa.zip` | `qa.jsonl` + `qa.csv` + `manifest.json` |
+| 解析产物 | 文档切分 | `GET /api/split/documents/{id}/parse.zip` | MinerU 的 Markdown / content_list / 图片 |
+| 入库 | 文档入库 | `POST /api/ingest/jobs`（JSON） | 按所选目标写入 MinIO / Milvus / Neo4j |
+| 进度 | 两页共用 | `GET /api/jobs`、`GET /api/jobs/{job_id}` | `jobs` / `job_items` / `job_steps` |
 
-`chunks.md` 每片前面有一行 HTML 注释记录序号、页码和章节（`<!-- chunk index=3 page=12 section="3.2 ..." -->`）：正文连续可读，而注释就是机器契约（`chunking.parse_markdown` 可无损还原）。切分用的是所选引擎自己的切分器——原生按字符，LightRAG 按 token——所以下载到的切片与真正入库的切片一致。
+**两种切分方式**：
 
-`materialize` 的 `mode` 只对 LightRAG 有意义：`vectors` 只写向量（快，与原生引擎同样只产生可检索片段），`graph` 额外抽取实体与关系（每片至少一次 LLM 调用）。原生文档只有向量一种路径。
+- **迅速切分**：LightRAG 的固定 token 切分，参数是目标长度与重叠（都是 token，不是字符）。
+- **AI 辅助切分**：模型只看一个原文窗口，返回「新段落开头的连续 12–20 个字符」作为锚点，
+  服务端用 `str.find` 在原文中定位再切开。模型生成的内容**永远不会进入索引**——它只提供
+  位置。定位不到（模型编造）的锚点会被丢弃并计入 `manifest.dropped_anchors`；模型整体
+  失败时按 `AI_CHUNK_FALLBACK_FIXED` 决定回退到迅速切分还是让任务失败。
+
+**问答对**：每个切片最多生成 X 对，允许少于 X；生成后写入暂存区 `qa/` 目录。模型调用失败
+只让该切片跳过，不影响切分结果。
+
+**入库目标组合**：三个开关互相独立，映射为四种存储配置：
+
+| MinIO | Milvus | Neo4j | profile | 说明 |
+| :-: | :-: | :-: | --- | --- |
+| ✓ | ✓ | ✓ | `full` | 向量 + 图谱 |
+| ✓ | ✓ | | `vectors` | 只写向量（`process_options=F!`，跳过实体抽取） |
+| ✓ | | ✓ | `graph` | 只写图谱（`NoopVectorDBStorage`），不可向量检索 |
+| ✓ | | | `archive` | 仅归档原件与切片，不建索引 |
+| | ✓ | ✓ | `full` | 不复制原件的向量 + 图谱 |
+| | ✓ | | `vectors` | 同上 |
+| | | ✓ | `graph` | 同上 |
+| | | | — | 拒绝（422） |
+
+引擎按 `(profile, Milvus 库, Neo4j 库, workspace)` 复用，上限 `LIGHTRAG_ENGINE_POOL_SIZE`，
+超出后关闭最久未用的实例（每个实例占用自己的事件循环线程与连接）。LightRAG 在构造存储时
+读取 `MILVUS_DB_NAME` / `NEO4J_DATABASE` / `MILVUS_WORKSPACE` / `NEO4J_WORKSPACE`，
+所以构造是串行的：一把全局锁内设置环境变量 → 构造 → 恢复。
+
+**AI 切分文档的入库**走 LightRAG 的 `C` 策略：切片按所属文本的内容哈希登记，`chunking_func`
+在本次调用内返回这些切片，因此索引里的切片与下载到的完全一致，且不会与并发文档串号。
+
+### 旧接口（仍可用）
+
+旧的「上传即入库」路径保留，接口未删：`POST /api/documents`、`POST /api/documents/{id}/materialize`、
+`GET /api/documents/{id}/chunkset` 等。新页面不调用它们。
 
 ### 可迁移的虚拟环境
 
@@ -108,25 +147,27 @@ uv sync
 app.py                 薄启动器，re-export app，保留 `uvicorn app:app`
 simplerag/             应用包
   config.py            环境配置
-  paths.py             项目根 / web / data / logs 定位
+  paths.py             项目根 / web / webui / data / logs 定位
   logging_config.py    日志
   core/                usage_store（SQLite 账本）、model_registry、settings_store、object_store
   parsing/             document_parser（统一文档 schema）、mineru_client
-  services/            embedding、documents、conversions、chat、engines（引擎存储映射）、lightrag_bridge / lightrag_engine / lightrag_ingest
+  services/            split（切分编排）、ai_chunking（语义锚点切分）、qa（问答对）、
+                       staging（本地暂存区）、ingest（入库与引擎池）、
+                       chunking、documents、conversions、chat、engines、
+                       lightrag_runtime（直接 import LightRAG 检出）、
+                       lightrag_bridge / lightrag_engine / lightrag_ingest
   clients/             出站适配层：MCP gateway 客户端 + 直连 SDK 回退
-  api/                 app.py + routes/ 按域拆分
-web/                   前端静态文件：无构建步骤的原生 ES 模块
-  app.js               壳层：标签页、主题、刷新、模块注册
-  core.js              共享工具：请求、转义、状态徽章、弹窗、提示
-  documents.js         知识库：上传、处理进度、筛选分页
-  graph.js             知识图谱：Canvas 力导向图
-  conversions.js       文档转换（MinerU）
-  chat.js              问答：Markdown、多轮会话、来源
-  usage.js             Token 用量
-  storage.js           存储设置
+  api/                 app.py + routes/ 按域拆分（split、ingest、settings 为新页面）
+webui/                 React 19 + TypeScript 前端（有构建步骤）
+  src/api/             唯一的请求边界：client.ts、endpoints.ts、types.ts
+  src/components/      壳层与共享组件；split/、ingest/ 为两页专用
+  src/pages/           总览、切分、入库、图谱、问答、转换、用量、设置
+  src/styles/          设计令牌与全局样式
+  dist/                构建产物，由 FastAPI 挂到 /
+web/                   旧的零构建 ES 模块前端，保留在 /web 与 /legacy
 scripts/               运维 notebook
 tests/
-LightRAG/              上游 LightRAG 源码（可编辑安装；不属于本仓库代码）
+LightRAG/              上游 LightRAG 源码（git-ignored；运行时由 sys.path 直接 import）
 ```
 
 ## 检索引擎：原生 / LightRAG
@@ -158,7 +199,8 @@ curl -X POST 'localhost:8000/api/graph/subgraph?label=*&max_depth=2&max_nodes=20
 ```
 
 `chunk_size` / `chunk_overlap` 是**字符**数，只对原生切分生效；LightRAG 的切分按 token 计，
-所以它有自己的两个键，两者不会互相误用。WebUI 上传页、转换入库页和问答页都有引擎选择。
+所以它有自己的两个键，两者不会互相误用。以上是旧接口；新页面走 `/api/split/jobs` 与
+`/api/ingest/jobs`，不使用这两个参数。
 
 文档表记录 `engine` 与 `bucket`：重建按原引擎重跑，删除按原引擎清理（原生删 Milvus 分片，
 LightRAG 走 `adelete_by_doc_id` 删分片与图谱贡献），原件从各自的 bucket 删除。同一文件用不同
@@ -168,11 +210,18 @@ LLM 与 embedding 都走工作台的 `model_registry`，因此模型选择与 To
 LightRAG 的 collection 名为 `<workspace>_<namespace>_<model>_<dim>d`，永远不等于工作台自己的
 collection。
 
-`lightrag` 是可选依赖：未安装时原生引擎照常工作，选择 `lightrag` 会直接报错说明。安装：
+LightRAG 不再是 pip 依赖，而是**直接在项目根的同级检出里 import**：
 
 ```bash
-uv pip install 'lightrag-hku>=1.5.9,<2'   # 或 uv sync --extra lightrag
+git clone https://github.com/HKUDS/LightRAG.git   # 放到项目根，目录名必须是 LightRAG
+scripts/slim_lightrag.sh --dry-run                 # 可选：先看会删掉什么
+scripts/slim_lightrag.sh                           # 可选：删掉 server 前端、测试、示例
 ```
+
+`simplerag/services/lightrag_runtime.py` 在运行时解析：先看是否已安装 `lightrag`
+包，没有就把 `LightRAG/` 插进 `sys.path` 再 import；两者都没有时报错并指出期望路径。
+因此本仓库不需要 `lightrag-hku` 依赖，也不用 `lightrag-server`。`LightRAG/` 是
+git-ignored 的第三方源码，不属于本仓库。
 
 配置项（`.env`）：
 
@@ -194,32 +243,35 @@ LightRAG 自己读取的键（`config.py` 不读）另有一组，键名与本�
 
 使用 Neo4j 时需安装驱动：`uv pip install 'neo4j>=5,<7'`。
 
-**接入流程**：上传后先把原件写进所选引擎的 bucket，再解析一次、取出纯文本。原生引擎走
-「字符切分 → embedding → Milvus」，LightRAG 引擎把文本交给 LightRAG 自己的 token 切分器，
-由它抽取实体/关系并写入自己的 Milvus collection 与 Neo4j。文件只解析一次。LightRAG 失败会
-把文档标为 `error`（原件已保存，可重建），不会留下半套索引。
+**接入流程（新流程）**：切分页先把文件解析一次，切片与原件写入本地暂存区；入库页再按所选
+目标写入 MinIO / Milvus / Neo4j。LightRAG 的实体抽取只发生在勾选 Neo4j 时。失败只影响当前
+文档的入库项，暂存区里的切片保留，可直接重试。
 
-注意 LightRAG 入库成本远高于原生路径：每个 chunk 都要调用 LLM 做抽取，适合对图谱检索有收益的文档，不适合批量灌数据。
+注意 LightRAG 入库成本远高于只写向量：勾选 Neo4j 时每个 chunk 都要调用 LLM 做抽取，适合对
+图谱检索有收益的文档，不适合批量灌数据；只写 Milvus（`vectors`）没有这个成本。
 
 ## WebUI
 
-前端是零依赖的原生 ES 模块，没有构建步骤，`/web` 直接托管源码。页面分工：
+前端是 **React 19 + TypeScript + Vite**，源码在 `webui/`，构建产物 `webui/dist/` 由
+FastAPI 挂在 `/`；旧的零构建 ES 模块前端仍在 `web/`，可从 `/web` 或 `/legacy` 访问。
 
-| 页面 | 模块 | 关键交互 |
-| --- | --- | --- |
-| 总览 | `app.js` 壳层 | 模型选择、服务连通状态、两个引擎的存储对照、LightRAG 运行状态 |
-| 知识库 | `documents.js` | 拖拽上传、按引擎切换切分单位、处理步骤日志、搜索/筛选/排序/分页、多选删除、重建索引 |
-| 知识图谱 | `graph.js` | 实体按连接度排序、模糊搜索、点选展开子图；Canvas 力导向布局，缩放/拖拽/查看属性 |
-| 文档转换 | `conversions.js` | MinerU 批量转换、阶段进度、预览、继续入库、ZIP 下载 |
-| 问答 | `chat.js` | Markdown 渲染、多轮会话（`localStorage`）、来源与实体折叠、停止/重试 |
-| Token 用量 | `usage.js` | 按模型统计与占比条形图、任务构成、最近调用筛选 |
-| 存储设置 | `storage.js` | MinIO / Milvus 地址、连接检测、两个引擎的 bucket |
+```bash
+cd webui
+npm install          # 首次
+npm run dev          # http://127.0.0.1:5173，/api 代理到 8000
+npm run build        # 产出 dist/，FastAPI 下次启动即挂载
+npm test             # vitest
+```
 
-模块共享 `core.js`（请求、转义、徽章、弹窗、提示）和 `style.css` 中的设计令牌；深色主题只需改写令牌块，页面通过 `<html data-theme>` 切换，偏好保存在浏览器本地。
+没有构建产物时 `/` 回退到旧前端并在启动日志里提示；`/api/*` 的未知路径始终是 404，
+不会被前端回退路由吞掉。
 
-**新增页面**：在 `index.html` 加一个 `<section id="<view>" class="view">` 和一个挂载容器，在 `app.js` 的模块列表里登记（`view → 文件名`），模块内调用 `window.Workbench.register('<view>', { init })` 即可。`tests/test_web_ui.py` 会校验每个模块的 import 可解析、样式表存在、每个视图都有模块注册。
+**结构约定**：`src/api/client.ts` 是唯一的 fetch 边界（统一错误与下载），
+`endpoints.ts` 一个函数对应一个接口，组件不自己拼 URL；服务端数据用 react-query，
+只有主题与提示是全局状态（zustand）。模型输出经 `react-markdown` + `rehype-sanitize`
+渲染，绝不 `innerHTML`。
 
-**图谱数据来自 LightRAG 引擎**：原生引擎只写 chunk 向量，不产生实体关系图，所以知识图谱页只反映 `lightrag` 引擎入库的文档。
+**图谱数据来自 LightRAG 引擎**：只入库 Neo4j 的文档才有实体关系图。
 
 ## 存储网关（独立仓库）
 
@@ -231,7 +283,7 @@ Milvus 与 MinIO 的读写由 **独立的 `rag-store` 仓库**提供：那是数
 
 ```bash
 # 1. 网关（在 rag-store 仓库里），MCP 挂载需显式开启
-cd ../rag_mcp
+cd ../rag-store
 RAG_STORE_MCP_ENABLED=true .venv/bin/python -m rag_store.gateway.main
 
 # 2. 工作台

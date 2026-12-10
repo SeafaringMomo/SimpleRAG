@@ -8,13 +8,14 @@ A single-user FastAPI web prototype: OpenAI-compatible model health checks and c
 
 | Page | Description |
 | --- | --- |
-| Overview | Pick and save the default chat / embedding models; health of models and Milvus / MinIO / MinerU; usage stats; a side-by-side map of what each engine stores where |
-| Knowledge Base | Upload → store original → split → embed → write to Milvus with visible stages; search, filter by status/engine, sort, paginate and bulk-delete the list; re-index a document |
-| Knowledge Graph | Browse the entity/relation graph LightRAG extracted: entities ranked by degree, fuzzy search, click to expand a subgraph; a canvas force layout with zoom, drag, and entity/relation properties |
-| Conversion | MinerU batch conversion into a unified JSON (`schema: rag.document`) plus Markdown; afterwards choose "continue to chunk & index" or "download ZIP" |
-| Chat | Markdown rendering, multi-turn conversations (sessions stored in the browser), collapsible sources and entities, stop and retry; switch between the `native` (vector search) and `lightrag` (LightRAG graph-augmented) engines — LightRAG answers cite their sources too |
-| Token Usage | Per-model call counts and tokens with a share bar chart, task mix, and a filterable recent-call table |
-| Storage Settings | Edit the MinIO / Milvus host and port at runtime, jump to each console, and see both engines' buckets |
+| Overview | Pipeline entry points and recent jobs; staging footprint; models; token usage |
+| Split | **A page of its own.** Upload → parse → chunk, written to a local staging area with no index. Fast split (fixed tokens) or AI-assisted split (the model identifies semantic boundaries); optional QA-pair generation; optional MinerU parsing with a downloadable parse bundle; slice preview and ZIP download |
+| Ingest | **A page of its own.** Three independent switches: MinIO (original + chunk set), Milvus (vectors), Neo4j (graph). Bucket, Milvus database and workspace are configurable; the Milvus collection name is decided by LightRAG and shown read-only |
+| Knowledge Graph | Browse the entity/relation graph LightRAG extracted: entities ranked by degree, fuzzy search, click to expand a subgraph; a sigma/graphology force layout with zoom, drag, and entity/relation properties |
+| Chat | Markdown rendering, multi-turn conversations, collapsible sources and entities; LightRAG retrieval modes are switchable |
+| Conversion | MinerU batch conversion into a unified JSON (`schema: rag.document`) plus Markdown; ZIP download |
+| Token Usage | Per-model call counts and tokens, plus recent calls |
+| Settings | Five groups — chunking, AI chunking, QA pairs, MinerU, ingest defaults; each page's gear icon links to its group |
 
 ## Topology: every external component is remote
 
@@ -65,7 +66,7 @@ Storage IO goes through the storage gateway by default, so **start the gateway f
 (it lives in the separate `rag-store` repository):
 
 ```bash
-cd ../rag_mcp && docker run --rm -p 127.0.0.1:8765:8765 rag-store
+cd ../rag-store && docker run --rm -p 127.0.0.1:8765:8765 rag-store
 # or from source: .venv/bin/python -m rag_store.gateway.main
 ```
 
@@ -79,30 +80,69 @@ Open `http://127.0.0.1:8000` (host and port come from `HOST` / `PORT` in `.env`)
 
 Nothing depends on the current working directory: `web/`, `data/`, `logs/` and `.env` are resolved from the package location by `simplerag/paths.py`, so the app behaves the same when launched from anywhere or after the project directory is moved.
 
-### Chunk only: inspect the slices before indexing
+### Two steps: split first, ingest later
 
-An upload can run in **chunk-only** mode (`mode=chunk` on `POST /api/documents`).
-The document is parsed and split, but no vector is generated and no graph is
-written. The row shows as "chunked" and offers three actions:
+The knowledge base is two independent pages, and splitting never blocks on ingest:
+**the split page writes only to the local staging area** (`data/staging/<doc_id>/`),
+so it needs neither a database nor the storage gateway. The ingest page then decides
+which stores receive the result.
 
-| Action | Endpoint | Result |
-|---|---|---|
-| Preview slices | `GET /api/documents/{id}/chunkset` | Per-slice text, page and heading, right in the page |
-| Download slices | `GET /api/documents/{id}/chunkset/download` | ZIP: `chunks.md` (readable), `chunks.jsonl` (structured), `text.txt`, `manifest.json` |
-| Write to the vector store | `POST /api/documents/{id}/materialize` | Indexes the stored slices without re-parsing the original |
+| Step | Page | Endpoint | Output |
+|---|---|---|---|
+| Split | Split | `POST /api/split/jobs` (multipart) | `chunks.jsonl`, `chunks.md`, `text.txt`, `manifest.json` and the original under `data/staging/<doc_id>/` |
+| Preview | Split | `GET /api/split/documents/{id}/chunks` | Paged slice text, page and heading |
+| Download slices | Split | `GET /api/split/documents/{id}/chunks.zip` | ZIP: three slice formats + manifest + original + parse bundle |
+| QA pairs | Split | `POST` / `GET /api/split/documents/{id}/qa`, `GET .../qa.zip` | `qa.jsonl` + `qa.csv` + `manifest.json` |
+| Parse bundle | Split | `GET /api/split/documents/{id}/parse.zip` | MinerU Markdown / content_list / images |
+| Ingest | Ingest | `POST /api/ingest/jobs` (JSON) | Writes to the selected MinIO / Milvus / Neo4j targets |
+| Progress | Both | `GET /api/jobs`, `GET /api/jobs/{job_id}` | `jobs` / `job_items` / `job_steps` |
 
-Every slice in `chunks.md` is preceded by one HTML comment carrying its index,
-page and heading (`<!-- chunk index=3 page=12 section="3.2 ..." -->`): the body
-stays readable and the comment is the machine contract (`chunking.parse_markdown`
-recovers the slices losslessly). Splitting uses the chosen engine's own chunker —
-characters for the native engine, tokens for LightRAG — so the download is the
-same document that would be indexed.
+**Two split methods:**
 
-`materialize`'s `mode` only matters for LightRAG: `vectors` writes chunks and
-vectors only (fast, the same retrievable-slice result the native engine gives),
-`graph` also extracts entities and relations (at least one LLM call per chunk).
-A native document has only the vector path.
+- **Fast split** — LightRAG's fixed-token chunker; the length and overlap are
+  **tokens**, not characters.
+- **AI-assisted split** — the model sees one window of the original and returns
+  "the first 12–20 characters of the next paragraph" as an anchor; the server
+  locates it with `str.find` and cuts there. Model output therefore **never
+  enters the index** — it only supplies positions. Anchors that cannot be found
+  (hallucinated) are dropped and counted in `manifest.dropped_anchors`; when a
+  whole window fails, `AI_CHUNK_FALLBACK_FIXED` decides between falling back to
+  the fast splitter and failing the job.
 
+**QA pairs:** at most X per slice, fewer is allowed. A failed model call skips
+that slice only and never discards the chunk set.
+
+**Ingest target combinations:** the three switches are independent and resolve to
+four storage profiles:
+
+| MinIO | Milvus | Neo4j | profile | Notes |
+| :-: | :-: | :-: | --- | --- |
+| ✓ | ✓ | ✓ | `full` | vectors + graph |
+| ✓ | ✓ | | `vectors` | vectors only (`process_options=F!`, no entity extraction) |
+| ✓ | | ✓ | `graph` | graph only (`NoopVectorDBStorage`), not vector-retrievable |
+| ✓ | | | `archive` | archive original + slices, no index |
+| | ✓ | ✓ | `full` | full index without the MinIO copy |
+| | ✓ | | `vectors` | ditto |
+| | | ✓ | `graph` | ditto |
+| | | | — | rejected (422) |
+
+Engines are pooled by `(profile, Milvus database, Neo4j database, workspace)` with
+an LRU cap of `LIGHTRAG_ENGINE_POOL_SIZE`; each owns its event-loop thread and
+connections. LightRAG reads `MILVUS_DB_NAME` / `NEO4J_DATABASE` /
+`MILVUS_WORKSPACE` / `NEO4J_WORKSPACE` while constructing storages, so
+construction is serialised: one global lock sets the variables, constructs, and
+restores them.
+
+**Ingesting an AI-split document** uses LightRAG's `C` strategy: the slices are
+registered under a content hash of the text they belong to, and `chunking_func`
+returns them for the duration of that call — so the index holds exactly the
+slices that were downloaded, and a concurrent document cannot pick them up.
+
+### Legacy endpoints (still available)
+
+The old upload-and-ingest path remains: `POST /api/documents`,
+`POST /api/documents/{id}/materialize`, `GET /api/documents/{id}/chunkset`. The new
+pages do not call them.
 
 ### A relocatable virtual environment
 
@@ -121,25 +161,28 @@ The directory can then be tarred or rsynced elsewhere and still work. `bin/pytho
 app.py                 thin launcher, re-exports app; keeps `uvicorn app:app` working
 simplerag/             the application package
   config.py            environment settings
-  paths.py             project root / web / data / logs anchors
+  paths.py             project root / web / webui / data / logs anchors
   logging_config.py    logging
   core/                usage_store (SQLite ledger), model_registry, settings_store, object_store
   parsing/             document_parser (unified document schema), mineru_client
-  services/            embedding, documents, conversions, chat, engines (engine storage map), lightrag_bridge / lightrag_engine / lightrag_ingest
+  services/            split (orchestration), ai_chunking (anchor-based semantic
+                       splitting), qa (question/answer pairs), staging (local
+                       chunk-set store), ingest (targets + engine pool),
+                       chunking, documents, conversions, chat, engines,
+                       lightrag_runtime (direct checkout import),
+                       lightrag_bridge / lightrag_engine / lightrag_ingest
   clients/             outbound adapters: MCP gateway client + direct SDK fallback
-  api/                 app.py + routes/ split by domain
-web/                   frontend: native ES modules with no build step
-  app.js               shell: tabs, theme, refresh, module registry
-  core.js              shared helpers: fetch, escaping, badges, dialogs, toasts
-  documents.js         knowledge base: upload, ingest progress, filtering
-  graph.js             knowledge graph: canvas force layout
-  conversions.js       MinerU conversions
-  chat.js              chat: Markdown, multi-turn sessions, sources
-  usage.js             token usage
-  storage.js           storage settings
+  api/                 app.py + routes/ split by domain (split, ingest, settings are new)
+webui/                 React 19 + TypeScript frontend (has a build step)
+  src/api/             the single request boundary: client.ts, endpoints.ts, types.ts
+  src/components/      shell and shared components; split/, ingest/ are page-specific
+  src/pages/           overview, split, ingest, graph, chat, conversions, usage, settings
+  src/styles/          design tokens and global rules
+  dist/                build output, mounted at / by FastAPI
+web/                   legacy zero-build ES module UI, still served at /web and /legacy
 scripts/               operational notebooks
 tests/
-LightRAG/              upstream LightRAG source (editable install; not part of this repo's code)
+LightRAG/              upstream LightRAG source (git-ignored; imported from sys.path at runtime)
 ```
 
 ## Retrieval engines: native / LightRAG
@@ -187,12 +230,20 @@ accounting are shared. LightRAG names its collections
 `<workspace>_<namespace>_<model>_<dim>d`, which never equals the workbench's own
 collection.
 
-`lightrag` is an optional extra: without it the native engine works as before
-and selecting `lightrag` fails with an explicit message. Install with:
+LightRAG is no longer a pip dependency; it is **imported from a checkout beside the
+project root**:
 
 ```bash
-uv pip install 'lightrag-hku>=1.5.9,<2'   # or uv sync --extra lightrag
+git clone https://github.com/HKUDS/LightRAG.git   # at the project root, directory name LightRAG
+scripts/slim_lightrag.sh --dry-run                 # optional: preview what will be removed
+scripts/slim_lightrag.sh                           # optional: drop the server UI, tests, examples
 ```
+
+`simplerag/services/lightrag_runtime.py` resolves at runtime: an installed
+`lightrag` package wins; otherwise `LightRAG/` is inserted into `sys.path` and
+imported; with neither, it raises and names the expected path. So no
+`lightrag-hku` dependency and no `lightrag-server` are needed. `LightRAG/` is a
+git-ignored third-party tree, not part of this repository.
 
 Settings (`.env`):
 
@@ -226,31 +277,29 @@ Note that LightRAG indexing costs far more than the native path: every chunk mak
 
 ## WebUI
 
-The frontend is dependency-free native ES modules with no build step; `/web`
-serves the sources directly. Pages:
+The frontend is **React 19 + TypeScript + Vite**, sourced in `webui/` and built to
+`webui/dist/`, which FastAPI mounts at `/`. The legacy zero-build ES-module UI
+still lives in `web/` and is served at `/web` and `/legacy`.
 
-| Page | Module | Highlights |
-| --- | --- | --- |
-| Overview | `app.js` shell | model selection, service health, a side-by-side map of both engines' storage, LightRAG runtime status |
-| Knowledge Base | `documents.js` | drag-and-drop upload, per-engine chunk units, ingest step log, search/filter/sort/paginate, bulk delete, re-index |
-| Knowledge Graph | `graph.js` | entities by degree, fuzzy search, click to expand a subgraph; canvas force layout with zoom, drag and properties |
-| Conversion | `conversions.js` | MinerU batch conversion, stage progress, preview, continue-to-index, ZIP download |
-| Chat | `chat.js` | Markdown rendering, multi-turn sessions in `localStorage`, collapsible sources and entities, stop/retry |
-| Token Usage | `usage.js` | per-model stats with share bars, task mix, filterable recent calls |
-| Storage Settings | `storage.js` | MinIO / Milvus endpoints, connection probe, both engines' buckets |
+```bash
+cd webui
+npm install          # first time
+npm run dev          # http://127.0.0.1:5173, /api proxied to 8000
+npm run build        # emits dist/; FastAPI picks it up on the next start
+npm test             # vitest
+```
 
-Modules share `core.js` (fetch, escaping, badges, dialogs, toasts) and the design
-tokens in `style.css`; dark mode only redefines the token block, switched through
-`<html data-theme>` and remembered in the browser.
+Without a build, `/` falls back to the legacy UI and the startup log says so.
+Unknown `/api/*` paths always stay 404 and are never answered with the HTML shell.
 
-**Adding a page**: add a `<section id="<view>" class="view">` with a mount
-container to `index.html`, register the `view → file` pair in `app.js`, and call
-`window.Workbench.register('<view>', { init })` from the module.
-`tests/test_web_ui.py` checks that every module's imports resolve, every
-stylesheet exists, and every view has a registering module.
+**Conventions**: `src/api/client.ts` is the single fetch boundary (errors and
+downloads in one place), `endpoints.ts` has one function per endpoint so components
+never build URLs, server data lives in react-query, and only theme and toasts are
+global state (zustand). Model output renders through `react-markdown` +
+`rehype-sanitize`, never `innerHTML`.
 
-**The graph comes from the LightRAG engine**: the native engine only writes chunk
-vectors, so the Knowledge Graph page reflects documents indexed with `lightrag`.
+**The graph comes from the LightRAG engine**: only documents ingested into Neo4j
+have entities and relations to show.
 
 ## MCP storage service (separate repository)
 
@@ -260,7 +309,7 @@ Start order (the gateway must come first):
 
 ```bash
 # 1. gateway, from the rag-store repository (MCP mounts must be enabled)
-cd ../rag_mcp && RAG_STORE_MCP_ENABLED=true .venv/bin/python -m rag_store.gateway.main
+cd ../rag-store && RAG_STORE_MCP_ENABLED=true .venv/bin/python -m rag_store.gateway.main
 
 # 2. the workbench
 .venv/bin/python app.py
