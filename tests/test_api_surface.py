@@ -27,6 +27,10 @@ def test_document_surface() -> None:
         ("POST", "/api/documents"),
         ("DELETE", "/api/documents/{doc_id}"),
         ("POST", "/api/documents/{doc_id}/reindex"),
+        # Chunk-only ("split now, index later") endpoints.
+        ("POST", "/api/documents/{doc_id}/materialize"),
+        ("GET", "/api/documents/{doc_id}/chunkset"),
+        ("GET", "/api/documents/{doc_id}/chunkset/download"),
         ("GET", "/api/ingest-tasks"),
         ("GET", "/api/ingest-tasks/{task_id}"),
         ("GET", "/api/engines"),

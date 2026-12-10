@@ -49,8 +49,10 @@ def test_missing_package_is_an_error_when_the_engine_is_chosen(monkeypatch) -> N
 
 
 def test_index_reports_lightrag_chunk_count_and_collection(monkeypatch, fixed_chunker) -> None:
+    seen: list[dict] = []
     engine = SimpleNamespace(
-        insert=lambda text, ids=None, file_paths=None: None,
+        insert=lambda text, ids=None, file_paths=None, skip_kg=False: seen.append(
+            {"ids": ids, "skip_kg": skip_kg}),
         document_status=lambda doc_id: {"chunks_count": 4},
         collection_names=lambda: {"chunks": "ws_chunks_m_3d",
                                   "entities": "ws_entities_m_3d",
@@ -66,6 +68,25 @@ def test_index_reports_lightrag_chunk_count_and_collection(monkeypatch, fixed_ch
     assert result["chunks"] == 4
     assert result["collection"] == "ws_chunks_m_3d"
     assert result["workspace"] == "ws"
+    # A plain index builds the graph unless the caller opted out.
+    assert seen == [{"ids": ["doc1"], "skip_kg": False}]
+
+
+def test_skip_kg_is_forwarded_to_the_engine(monkeypatch, fixed_chunker) -> None:
+    """Vectors-only materialization must not pay for entity extraction."""
+    seen: list[bool] = []
+    engine = SimpleNamespace(
+        insert=lambda text, ids=None, file_paths=None, skip_kg=False: seen.append(skip_kg),
+        document_status=lambda doc_id: {"chunks_count": 2},
+        collection_names=lambda: {},
+        chunk_limits=fixed_chunker,
+        binding=SimpleNamespace(embedding_model="m"), vector_storage="", workspace="")
+    monkeypatch.setattr(lightrag_ingest.lightrag_engine, "get_engine", lambda: engine)
+
+    lightrag_ingest.index_document_lightrag("doc1", "a.pdf", {"markdown": "x"},
+                                            skip_kg=True)
+
+    assert seen == [True]
 
 
 def test_a_graph_failure_is_raised_for_the_caller_to_record(monkeypatch, fixed_chunker) -> None:

@@ -56,6 +56,7 @@ export const fmt = {
 const STATUS = {
   ready: { label: '已就绪', tone: 'ok' },
   processing: { label: '处理中', tone: 'warn' },
+  chunked: { label: '已切分', tone: 'muted' },
   pending: { label: '等待处理', tone: 'muted' },
   completed: { label: '完成', tone: 'ok' },
   skipped: { label: '跳过', tone: 'muted' },

@@ -182,15 +182,29 @@ class LightRAGEngine:
 
     # ------------------------------------------------------------------ API
     def insert(self, content: str | list[str], *, ids: list[str] | None = None,
-               file_paths: list[str] | None = None) -> Any:
+               file_paths: list[str] | None = None, skip_kg: bool = False) -> Any:
         """Index text into the graph + vector stores.
 
         LightRAG splits the text with its own token chunker (configured by
         `CHUNK_SIZE` / `CHUNK_OVERLAP_SIZE` and the F-strategy env vars), which
         is what makes it a distinct *splitting method* from the workbench's
         character chunker.
+
+        `skip_kg=True` keeps the chunks in the vector store but skips entity
+        extraction (LightRAG's `!` process option), so naive / mix retrieval
+        still works while the graph stays untouched. It needs the explicit
+        enqueue + process pair: `ainsert` does not take `process_options`.
         """
-        return self._run(self.rag.ainsert(content, ids=ids, file_paths=file_paths))
+        if not skip_kg:
+            return self._run(self.rag.ainsert(content, ids=ids, file_paths=file_paths))
+
+        rag = self.rag
+
+        async def enqueue_and_process() -> None:
+            await rag.apipeline_enqueue_documents(
+                content, ids=ids, file_paths=file_paths, process_options="F!")
+            await rag.apipeline_process_enqueue_documents()
+        return self._run(enqueue_and_process())
 
     def delete_document(self, doc_id: str) -> dict:
         """Remove one document, its chunks and its graph contributions."""

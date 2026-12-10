@@ -45,6 +45,13 @@ function shell() {
               <select id="engine"></select>
             </div>
             <div>
+              <label for="upload-mode">处理模式</label>
+              <select id="upload-mode">
+                <option value="index">切分并入库</option>
+                <option value="chunk">仅切分（稍后入库）</option>
+              </select>
+            </div>
+            <div>
               <label for="chunk-size" id="chunk-size-label">切分长度（字符）</label>
               <input id="chunk-size" type="number" min="100" max="20000" />
             </div>
@@ -53,6 +60,7 @@ function shell() {
               <input id="chunk-overlap" type="number" min="0" max="10000" />
             </div>
           </div>
+          <small id="mode-note" class="muted"></small>
           <small id="engine-note" class="muted"></small>
           <div class="row-actions" style="justify-content:center;margin-top:10px">
             <button class="primary" id="upload-button">上传并处理</button>
@@ -119,10 +127,22 @@ function syncEngineFields() {
   $('#chunk-overlap-label').textContent = `切分重叠（${unit}）`;
   $('#chunk-size').value = engine.chunk_size ?? 900;
   $('#chunk-overlap').value = engine.chunk_overlap ?? 120;
+  $('#chunk-size').min = unit === 'token' ? 64 : 100;
   $('#engine-note').textContent = [
     engine.chunker, `MinIO ${engine.minio_bucket}`, `Milvus ${engine.milvus_collection}`,
     engine.graph || '',
   ].filter(Boolean).join(' · ');
+  syncModeFields();
+}
+
+function syncModeFields() {
+  const chunkOnly = $('#upload-mode').value === 'chunk';
+  $('#mode-note').textContent = chunkOnly
+    ? '只解析并切分，结果保存为可下载的中间文档；稍后在文档列表点「写入向量库」才会生成向量。'
+    : '解析、切分、生成向量并写入向量库，一步完成。';
+  $('#upload-button').textContent = chunkOnly ? '上传并切分' : '上传并处理';
+  $('#chunk-size').min = engineInfo(config, $('#engine').value).chunk_unit === 'token'
+    ? 64 : 100;
 }
 
 /* ---------------------------------------------------------------- uploads */
@@ -149,10 +169,11 @@ async function uploadFiles() {
   const files = $('#files').files;
   if (!files.length) return toast('请选择文件', 'error');
   const engine = $('#engine').value;
+  const mode = $('#upload-mode').value;
   const size = Number($('#chunk-size').value);
   const overlap = Number($('#chunk-overlap').value);
-  if (!(size >= 100) || overlap < 0 || overlap >= size) {
-    return toast('请检查切分参数：长度至少 100，重叠须小于长度', 'error');
+  if (!(size >= 64) || overlap < 0 || overlap >= size) {
+    return toast('请检查切分参数：长度至少 64，重叠须小于长度', 'error');
   }
   const status = $('#upload-status');
   let accepted = 0;
@@ -161,12 +182,14 @@ async function uploadFiles() {
     const form = new FormData();
     form.append('file', file);
     form.append('engine', engine);
+    form.append('mode', mode);
     form.append('chunk_size', size);
     form.append('chunk_overlap', overlap);
     try {
       const data = await api('/api/documents', { method: 'POST', body: form });
       accepted += 1;
-      status.textContent = `已提交 ${data.filename}：引擎 ${data.engine} · ${data.collection_name} · bucket ${data.bucket}`;
+      status.textContent = `已提交 ${data.filename}：引擎 ${data.engine}`
+        + `${mode === 'chunk' ? ' · 仅切分' : ''} · ${data.collection_name} · bucket ${data.bucket}`;
     } catch (error) {
       status.textContent = `${file.name} 提交失败：${error.message}`;
       toast(`${file.name} 提交失败：${error.message}`, 'error');
@@ -288,6 +311,12 @@ function renderDocuments() {
       if (rebuild) rebuild.onclick = () => openReindex(doc);
       const remove = $(`#delete-${doc.id}`);
       if (remove) remove.onclick = () => deleteDocs([doc.id]);
+      const fetchChunks = $(`#chunks-${doc.id}`);
+      if (fetchChunks) fetchChunks.onclick = () => downloadChunks(doc);
+      const previewChunks = $(`#preview-chunks-${doc.id}`);
+      if (previewChunks) previewChunks.onclick = () => openChunksetPreview(doc);
+      const materialize = $(`#materialize-${doc.id}`);
+      if (materialize) materialize.onclick = () => openMaterialize(doc);
     });
   }
 
@@ -306,6 +335,8 @@ function renderDocuments() {
 function docRow(doc) {
   const engine = engineInfo(config, doc.engine || 'native');
   const unit = engine.chunk_unit === 'token' ? 'token' : '字符';
+  const chunked = doc.status === 'chunked' || Boolean(doc.chunkset_key);
+  const busy = doc.status === 'processing';
   return `<tr>
     <td class="check"><input type="checkbox" id="pick-${esc(doc.id)}"
       ${state.selected.has(doc.id) ? 'checked' : ''} aria-label="选择 ${esc(doc.name)}"></td>
@@ -318,7 +349,10 @@ function docRow(doc) {
       <div class="muted">${esc(doc.collection_name || '')}</div></td>
     <td class="small muted">${esc(fmt.date(doc.created_at))}</td>
     <td class="actions">
-      <button id="rebuild-${esc(doc.id)}" class="ghost" ${doc.status === 'processing' ? 'disabled' : ''}>重建</button>
+      ${chunked ? `<button id="preview-chunks-${esc(doc.id)}" class="ghost">预览切片</button>
+      <button id="chunks-${esc(doc.id)}" class="ghost">下载切片</button>
+      <button id="materialize-${esc(doc.id)}" class="primary" ${busy ? 'disabled' : ''}>写入向量库</button>` : ''}
+      <button id="rebuild-${esc(doc.id)}" class="ghost" ${busy ? 'disabled' : ''}>重建</button>
       <button id="delete-${esc(doc.id)}" class="danger">删除</button>
     </td>
   </tr>`;
@@ -340,6 +374,85 @@ async function loadDocuments() {
   } catch (error) {
     $('#docs-table').textContent = error.message;
   }
+}
+
+/* ------------------------------------------------------- chunk-set actions */
+function downloadChunks(doc) {
+  // A direct navigation lets the browser handle the attachment headers.
+  window.location.href = `/api/documents/${encodeURIComponent(doc.id)}/chunkset/download`;
+}
+
+async function openChunksetPreview(doc) {
+  const dialog = modal({
+    title: `切片预览 · ${doc.name}`,
+    body: '<p class="muted">正在读取切片…</p>',
+    actions: [{ label: '关闭' }],
+  });
+  try {
+    const data = await api(`/api/documents/${encodeURIComponent(doc.id)}/chunkset`
+      + '?offset=0&limit=200');
+    const manifest = data.manifest || {};
+    const header = `<div class="muted small">引擎 ${esc(manifest.engine || '')} · `
+      + `${esc(manifest.chunk_size)} / ${esc(manifest.chunk_overlap)} `
+      + `${manifest.chunk_unit === 'token' ? 'token' : '字符'} · `
+      + `共 ${esc(data.total)} 片 · ${esc(manifest.chars)} 字符`
+      + `${data.total > data.chunks.length ? ` · 仅显示前 ${data.chunks.length} 片` : ''}</div>`;
+    dialog.body.innerHTML = header + `<div style="max-height:55vh;overflow:auto;margin-top:10px">`
+      + data.chunks.map(chunk => `<div class="card" style="margin:8px 0;padding:10px">
+          <div class="small muted">第 ${esc(chunk.index + 1)} 片`
+      + `${chunk.page !== null && chunk.page !== undefined ? ` · 第 ${esc(chunk.page + 1)} 页` : ''}`
+      + `${chunk.section ? ` · ${esc(chunk.section)}` : ''}`
+      + `${chunk.tokens ? ` · ${esc(chunk.tokens)} token` : ''}</div>
+          <pre style="white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0">${esc(chunk.content)}</pre>
+        </div>`).join('') + '</div>';
+  } catch (error) {
+    dialog.body.innerHTML = `<p class="error">读取切片失败：${esc(error.message)}</p>`;
+  }
+}
+
+function openMaterialize(doc) {
+  const engine = engineInfo(config, doc.engine || 'native');
+  const isGraphCapable = (doc.engine || 'native') === 'lightrag';
+  const form = document.createElement('div');
+  form.innerHTML = `
+    <p class="muted">将已保存的 ${esc(doc.chunks)} 片写入向量库，不会重新解析原文件。</p>
+    <div class="formrow" style="flex-direction:column;gap:8px">
+      <label style="display:flex;gap:8px;align-items:flex-start">
+        <input type="radio" name="materialize-mode" value="vectors" checked>
+        <span>仅写入向量（快）<br><small class="muted">检索可用的片段向量；不产生实体关系图。</small></span>
+      </label>
+      <label style="display:flex;gap:8px;align-items:flex-start" ${isGraphCapable ? '' : 'title="仅 LightRAG 引擎支持图谱抽取"'}>
+        <input type="radio" name="materialize-mode" value="graph" ${isGraphCapable ? '' : 'disabled'}>
+        <span>写入向量并抽取图谱（慢）<br><small class="muted">每片一次 LLM 抽取，写入 ${esc(engine.label)} 图谱。</small></span>
+      </label>
+    </div>
+    <div id="materialize-error" class="error"></div>`;
+  modal({
+    title: `写入向量库 · ${doc.name}`,
+    body: form,
+    actions: [
+      { label: '取消' },
+      {
+        label: '开始写入', kind: 'primary',
+        onClick: async () => {
+          const mode = $('input[name="materialize-mode"]:checked', form).value;
+          try {
+            const data = await api(`/api/documents/${encodeURIComponent(doc.id)}/materialize`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ mode }),
+            });
+            toast(`已提交入库任务 ${String(data.task_id || '').slice(0, 8)}`, 'ok');
+            startTaskPoll();
+            await loadDocuments();
+          } catch (error) {
+            $('#materialize-error', form).textContent = error.message;
+            return false;
+          }
+        },
+      },
+    ],
+  });
 }
 
 /* ------------------------------------------------------------ row actions */
@@ -366,8 +479,9 @@ function openReindex(doc) {
         onClick: async () => {
           const size = Number($('#reindex-size', form).value);
           const overlap = Number($('#reindex-overlap', form).value);
-          if (!(size >= 100) || overlap < 0 || overlap >= size) {
-            $('#reindex-error', form).textContent = '切分长度至少 100，重叠须小于长度';
+          const floor = engine.chunk_unit === 'token' ? 64 : 100;
+          if (!(size >= floor) || overlap < 0 || overlap >= size) {
+            $('#reindex-error', form).textContent = `切分长度至少 ${floor}，重叠须小于长度`;
             return false;
           }
           try {
@@ -419,6 +533,7 @@ async function init() {
   }
   applyEngineOptions();
   bindUpload();
+  $('#upload-mode').onchange = syncModeFields;
   $('#tasks-toggle').onclick = () => {
     const tasks = $('#ingest-tasks');
     tasks.classList.toggle('hidden');

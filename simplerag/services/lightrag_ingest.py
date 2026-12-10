@@ -37,6 +37,7 @@ def require_lightrag() -> None:
 def index_document_lightrag(doc_id: str, filename: str, document: dict,
                             *, chunk_token_size: int | None = None,
                             chunk_overlap_token_size: int | None = None,
+                            skip_kg: bool = False,
                             progress: Callable[[str, str], None] | None = None) -> dict:
     """Index one unified document into LightRAG.
 
@@ -62,14 +63,18 @@ def index_document_lightrag(doc_id: str, filename: str, document: dict,
                   if chunk_overlap_token_size is not None
                   else settings.lightrag_chunk_overlap_token_size)
     try:
-        report("lightrag", f"正在通过 LightRAG 抽取实体与关系（{len(text)} 字符）")
+        if skip_kg:
+            report("lightrag", f"正在写入 LightRAG 向量（跳过图谱抽取，{len(text)} 字符）")
+        else:
+            report("lightrag", f"正在通过 LightRAG 抽取实体与关系（{len(text)} 字符）")
         with engine.chunk_limits(token_size, overlap):
-            engine.insert(text, ids=[doc_id], file_paths=[filename])
+            engine.insert(text, ids=[doc_id], file_paths=[filename],
+                          skip_kg=skip_kg)
     except lightrag_engine.LightRAGUnavailable as exc:
         raise LightRAGIngestError(str(exc)) from exc
     except Exception as exc:
         raise LightRAGIngestError(f"LightRAG indexing failed: {exc}") from exc
-    report("lightrag", "LightRAG 图谱与向量已写入")
+    report("lightrag", "LightRAG 向量已写入" if skip_kg else "LightRAG 图谱与向量已写入")
 
     binding = engine.binding
     status = engine.document_status(doc_id) or {}

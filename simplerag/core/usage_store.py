@@ -28,7 +28,8 @@ def connection():
             error TEXT, chunk_size INTEGER NOT NULL DEFAULT 900,
             chunk_overlap INTEGER NOT NULL DEFAULT 120,
             embedding_model TEXT NOT NULL DEFAULT '', collection_name TEXT NOT NULL DEFAULT '',
-            engine TEXT NOT NULL DEFAULT 'native', bucket TEXT NOT NULL DEFAULT ''
+            engine TEXT NOT NULL DEFAULT 'native', bucket TEXT NOT NULL DEFAULT '',
+            chunkset_key TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS app_settings (
             key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL
@@ -68,6 +69,10 @@ def connection():
             db.execute("ALTER TABLE documents ADD COLUMN engine TEXT NOT NULL DEFAULT 'native'")
         if "bucket" not in columns:
             db.execute("ALTER TABLE documents ADD COLUMN bucket TEXT NOT NULL DEFAULT ''")
+        # The standalone chunk set ("chunk now, index later"): object prefix of
+        # the stored slices, empty for a document that was indexed directly.
+        if "chunkset_key" not in columns:
+            db.execute("ALTER TABLE documents ADD COLUMN chunkset_key TEXT NOT NULL DEFAULT ''")
         yield db
         db.commit()
     finally:
