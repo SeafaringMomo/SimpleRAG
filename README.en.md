@@ -263,7 +263,8 @@ differ from this project's: `NEO4J_USERNAME` (not `NEO4J_USER`), `MILVUS_DB_NAME
 (not `MILVUS_DATABASE`), `MAX_ASYNC_LLM` (LLM concurrency), and
 `EMBEDDING_FUNC_MAX_ASYNC` (embedding concurrency); see `.env.example`.
 
-Neo4j needs its driver installed: `uv pip install 'neo4j>=5,<7'`.
+The Neo4j driver is a runtime dependency in `pyproject.toml` (`neo4j>=5,<7`), so
+`uv sync` installs it; graph ingest (the Neo4j checkbox) needs it.
 
 **Ingest flow**: the original is written to the chosen engine's bucket, then the
 file is parsed once to plain text. The native engine runs

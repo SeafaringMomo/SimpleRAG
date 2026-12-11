@@ -10,6 +10,7 @@ import zipfile
 from datetime import datetime, timezone
 from rag_workbench.config import settings
 from rag_workbench.services.embedding import content_hash, delete_document_vectors, ensure_collection, insert_chunks, split_text
+from rag_workbench.core.object_keys import document_key
 from rag_workbench.core.object_store import put_file, remove_file
 from rag_workbench.core.usage_store import connection, update_ingest_task
 
@@ -75,8 +76,9 @@ def convert_document(path: str, filename: str, raw: bytes | None = None) -> str:
 
 def conversion_object_keys(doc_id: str, filename: str) -> tuple[str, str]:
     """Object keys for the unified JSON and the flattened Markdown."""
-    stem = os.path.splitext(os.path.basename(filename))[0]
-    return (f"conversions/{doc_id}/{stem}.json", f"conversions/{doc_id}/{stem}.md")
+    from rag_workbench.core.object_keys import artifact_key
+    return (artifact_key(doc_id, filename, ".json"),
+            artifact_key(doc_id, filename, ".md"))
 
 
 def save_conversion_artifacts(doc_id: str, filename: str, document: dict) -> tuple[str, str, int]:
@@ -199,12 +201,12 @@ def build_chunk_set(*, doc_id: str, filename: str, path: str | None,
 
     step("minio", "processing", f"正在保存原文件（bucket {bucket}）")
     if raw is not None and path is not None:
-        object_key = f"documents/{doc_id}/{os.path.basename(filename)}"
+        object_key = document_key(doc_id, filename)
         put_file(path, object_key, content_type or "application/octet-stream", bucket)
     else:
         with connection() as db:
             row = db.execute("SELECT object_key FROM documents WHERE id=?", (doc_id,)).fetchone()
-        object_key = (row["object_key"] if row else "") or f"documents/{doc_id}/{os.path.basename(filename)}"
+        object_key = (row["object_key"] if row else "") or document_key(doc_id, filename)
     step("minio", "completed", "原文件已保存")
 
     step("split", "processing", f"正在提取文本并切分（{unit}）")
@@ -443,12 +445,12 @@ def ingest_document(*, doc_id: str, filename: str, path: str | None, raw: bytes 
 
     step("minio", "processing", f"正在保存原文件（bucket {target_bucket}）")
     if raw is not None and path is not None:
-        object_key = f"documents/{doc_id}/{os.path.basename(filename)}"
+        object_key = document_key(doc_id, filename)
         put_file(path, object_key, content_type or "application/octet-stream", target_bucket)
     else:
         with connection() as db:
             row = db.execute("SELECT object_key FROM documents WHERE id=?", (doc_id,)).fetchone()
-        object_key = (row["object_key"] if row else "") or f"documents/{doc_id}/{os.path.basename(filename)}"
+        object_key = (row["object_key"] if row else "") or document_key(doc_id, filename)
     step("minio", "completed", "原文件已保存")
 
     step("split", "processing", "正在提取文本并切分")
@@ -631,7 +633,7 @@ def ingest(path: str, filename: str, raw: bytes, content_type: str,
 
     step("upload", "completed", f"已接收文件，大小 {len(raw)} 字节")
     digest = content_hash(raw)
-    object_key = f"documents/{doc_id}/{os.path.basename(filename)}"
+    object_key = document_key(doc_id, filename)
     bucket = engines.minio_bucket(engine)
     with connection() as db:
         existing = db.execute(

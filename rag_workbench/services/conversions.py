@@ -32,7 +32,8 @@ logger = logging.getLogger(__name__)
 
 
 def original_object_key(conversion_id: str, filename: str) -> str:
-    return f"conversions/{conversion_id}/original/{os.path.basename(filename)}"
+    from rag_workbench.core.object_keys import safe_name
+    return f"conversions/{conversion_id}/original/{safe_name(filename)}"
 
 
 def run_conversion(conversion_id: str, path: str, filename: str, raw: bytes,

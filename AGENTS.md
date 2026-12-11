@@ -21,7 +21,8 @@ rag_workbench/         the application package
   config.py            environment settings (relative paths resolve against the project root)
   paths.py             PROJECT_ROOT / WEBUI_DIR / DATA_DIR / LOGS_DIR / ENV_FILE
   logging_config.py    logging setup
-  core/                model_registry, usage_store (SQLite ledger), settings_store, object_store
+  core/                model_registry, usage_store (SQLite ledger), settings_store,
+                       object_store, object_keys (reversible key naming)
   parsing/             document_parser (unified document schema), mineru_client
   services/            split (upload → parse → chunk → stage), ai_chunking
                        (anchor-based semantic splitter), qa (question/answer pairs),
@@ -136,6 +137,19 @@ document cannot receive them. Do not use `ainsert_custom_chunks` — it hardcode
 owns one event-loop thread and submits coroutines to it with
 `run_coroutine_threadsafe`. Never drive an engine from its own loop thread — the
 guard raises instead of deadlocking.
+
+**One LightRAG engine, two callers.** Writes and reads must reach the *same*
+instance: its working directory holds the document/entity KV shards and its
+storages are bound to the resolved Milvus database and workspace. `ingest`
+owns the pool, and `lightrag_engine.get_engine()` delegates to
+`ingest.query_engine()`; never construct a `LightRAGEngine` for queries outside
+the pool. The pool key uses `Targets.resolved_*`, so an unsanitised
+`MILVUS_DATABASE` (e.g. `apptest-database`) cannot yield two engines.
+
+**Object keys are encoded, not refused.** The gateway accepts only
+`[A-Za-z0-9._/-]` keys; `core/object_keys.py` is the one place that turns a
+user filename into a legal, reversible key (base64url behind `u_` when the name
+is not already safe). Never build `documents/<id>/<name>` by hand.
 
 **Storage crosses a process boundary.** The gateway serves bearer tokens and an
 unencrypted consent form, so remote access needs a TLS-terminating reverse proxy

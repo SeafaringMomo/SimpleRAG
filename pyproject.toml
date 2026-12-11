@@ -26,6 +26,10 @@ dependencies = [
     # side is a runtime dependency. The gateway and its backends live in the
     # separate rag-store repository and are not packaged here.
     "mcp>=2.3,<3",
+    # LightRAG's Neo4j graph storage imports this driver directly when the
+    # ingest profile writes the graph (`full` / `graph`). It is not pulled in by
+    # LightRAG itself, so the workbench declares it.
+    "neo4j>=5,<7",
 ]
 
 [project.optional-dependencies]

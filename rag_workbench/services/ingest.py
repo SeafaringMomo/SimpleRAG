@@ -33,6 +33,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from rag_workbench.config import settings
+from rag_workbench.core.object_keys import chunkset_key, document_key
 from rag_workbench.core.object_store import put_bytes
 from rag_workbench.core.usage_store import connection, record_job_step, update_job_item
 from rag_workbench.services import staging
@@ -60,6 +61,19 @@ class IngestTargetError(ValueError):
     """The requested combination of targets cannot be honoured."""
 
 
+def _milvus_database(name: str) -> str:
+    """Sanitise a Milvus database name the way the native path does.
+
+    `MILVUS_DATABASE` may be configured with e.g. `apptest-database`, which
+    Milvus rejects ("can only contain numbers, letters and underscores").
+    `core.settings_store.milvus_database_name()` sanitises it for the native
+    engine; ingest must use the same spelling or LightRAG construct its storage
+    against a database Milvus refuses.
+    """
+    value = (name or "").strip()
+    return "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in value)
+
+
 @dataclass(frozen=True)
 class Targets:
     """Which stores a request may write, and the names it wants there."""
@@ -73,13 +87,36 @@ class Targets:
     neo4j_database: str = ""
     neo4j_workspace: str = ""
 
+    def __post_init__(self) -> None:
+        # Normalise once, at the boundary: the engine pool key and the value
+        # written into `MILVUS_DB_NAME` must agree, or the same target yields
+        # two engines (and one of them points at an illegal database).
+        object.__setattr__(self, "milvus_database",
+                           _milvus_database(self.milvus_database))
+
+    # Resolved names: what the engine pool and `_mark_ready` actually use.
+    # `describe()` and the query engine must agree with these, or ingest writes
+    # to one Milvus database / workspace and retrieval reads another.
+    @property
+    def resolved_milvus_database(self) -> str:
+        return self.milvus_database or _milvus_database(settings.milvus_database)
+
+    @property
+    def resolved_neo4j_database(self) -> str:
+        return self.neo4j_database or os.getenv("NEO4J_DATABASE", "")
+
+    @property
+    def resolved_workspace(self) -> str:
+        return (self.milvus_workspace or self.neo4j_workspace
+                or settings.lightrag_workspace)
+
     def describe(self) -> dict:
         return {"minio": self.minio, "milvus": self.milvus, "neo4j": self.neo4j,
                 "bucket": self.bucket or settings.lightrag_minio_bucket
                           or f"{settings.minio_bucket}-lightrag",
-                "milvus_database": self.milvus_database or settings.milvus_database,
+                "milvus_database": self.resolved_milvus_database,
                 "milvus_workspace": self.milvus_workspace or settings.lightrag_workspace,
-                "neo4j_database": self.neo4j_database or os.getenv("NEO4J_DATABASE", ""),
+                "neo4j_database": self.resolved_neo4j_database,
                 "neo4j_workspace": self.neo4j_workspace or settings.lightrag_workspace}
 
 
@@ -144,6 +181,22 @@ def ingest_document(*, job_id: str, doc_id: str, targets: Targets,
                     total=len(chunks), message="正在写入所选存储")
     step("staging", "completed", f"已读取 {len(chunks)} 片切分结果")
 
+    try:
+        return _write_targets(job_id, doc_id, chunks, text, manifest, targets, plan, step)
+    except Exception as exc:
+        # Every failing step records its own message, but the *item* is what the
+        # job summary counts as failed; leaving it `running` made a failed
+        # archive end as a `completed` job with a spinning item.
+        update_job_item(job_id, doc_id, status="failed", error=str(exc)[:2000])
+        logger.exception("Ingest failed doc_id=%s profile=%s", doc_id, plan.profile)
+        raise
+
+
+def _write_targets(job_id: str, doc_id: str, chunks, text: str, manifest: dict,
+                   targets: Targets, plan: IngestPlan, step) -> dict:
+    """The profile-dependent write itself; `ingest_document` owns the failure."""
+    from rag_workbench.services import lightrag_ingest
+
     if plan.profile == PROFILE_ARCHIVE:
         _archive(doc_id, chunks, manifest, targets, step)
         _mark_ready(doc_id, plan, targets, chunks, indexed=False)
@@ -166,9 +219,9 @@ def ingest_document(*, job_id: str, doc_id: str, targets: Targets,
 
     engine = get_pool().acquire(
         profile=plan.profile,
-        milvus_database=targets.milvus_database,
-        neo4j_database=targets.neo4j_database,
-        workspace=targets.milvus_workspace or targets.neo4j_workspace)
+        milvus_database=targets.resolved_milvus_database,
+        neo4j_database=targets.resolved_neo4j_database,
+        workspace=targets.resolved_workspace)
     try:
         lightrag_ingest.require_lightrag()
         result = lightrag_ingest.index_document_lightrag(
@@ -183,9 +236,9 @@ def ingest_document(*, job_id: str, doc_id: str, targets: Targets,
                        if manifest.get("chunker") == "llm_semantic" else None,
             progress=lambda key, message: step(key, "processing", message))
     except Exception as exc:
+        # Mark the step that was in flight; the item and the job summary are
+        # `ingest_document`'s job, so the accounting stays in one place.
         step("milvus", "failed", str(exc)[:300])
-        update_job_item(job_id, doc_id, status="failed", error=str(exc)[:2000])
-        logger.exception("Ingest failed doc_id=%s profile=%s", doc_id, plan.profile)
         raise
 
     if plan.targets.milvus:
@@ -229,14 +282,14 @@ def _archive(doc_id: str, chunks, manifest: dict, targets: Targets, step) -> Non
         original = staging.source_path(doc_id)
         if original is not None:
             put_bytes(original.read_bytes(),
-                      f"documents/{doc_id}/{manifest.get('filename') or original.name}",
+                      document_key(doc_id, manifest.get("filename") or original.name),
                       "application/octet-stream", bucket)
         for name in ("chunks.jsonl", "chunks.md", "text.txt", "manifest.json"):
             try:
                 payload = staging.read_artifact(doc_id, name)
             except staging.StagingError:
                 continue
-            put_bytes(payload, f"chunksets/{doc_id}/{name}",
+            put_bytes(payload, chunkset_key(doc_id, name),
                       "application/octet-stream", bucket)
     except Exception as exc:
         step("minio", "failed", str(exc)[:300])
@@ -252,8 +305,8 @@ def _mark_ready(doc_id: str, plan: IngestPlan, targets: Targets, chunks,
             "milvus_database=?,neo4j_database=?,collection_name=?,error=NULL "
             "WHERE id=?",
             ("ready" if indexed else "chunked", len(chunks), plan.profile,
-             targets.milvus_database or settings.milvus_database,
-             targets.neo4j_database or os.getenv("NEO4J_DATABASE", ""),
+             targets.resolved_milvus_database,
+             targets.resolved_neo4j_database,
              collection, doc_id))
 
 
@@ -404,3 +457,32 @@ def shutdown_pool() -> None:
         pool, _pool = _pool, None
     if pool is not None:
         pool.close()
+
+
+# ---------------------------------------------------------------- retrieval
+def default_profile() -> str:
+    """The profile the default engine configuration maps to.
+
+    Retrieval does not know which profile wrote a document, so it opens the one
+    ingest creates for the fully-defaulted targets (`full`: vectors + graph).
+    Keep this in step with `plan()` and with the workspace / database resolved
+    by `Targets.describe()`.
+    """
+    return PROFILE_FULL
+
+
+def query_engine():
+    """The engine a read-only query should use.
+
+    It must be the *same* engine `ingest` writes through: its working directory
+    holds the LightRAG document/entity KV shards, and its storages point at the
+    resolved Milvus database and workspace. Building a second, defaulted
+    `LightRAGEngine` (as the old `get_engine()` did) reads a different directory
+    and an empty index, so a successful ingest was still unqueryable.
+    """
+    targets = Targets()
+    return get_pool().acquire(
+        profile=default_profile(),
+        milvus_database=targets.resolved_milvus_database,
+        neo4j_database=targets.resolved_neo4j_database,
+        workspace=targets.resolved_workspace)

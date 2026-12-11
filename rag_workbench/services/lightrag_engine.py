@@ -111,7 +111,12 @@ class LightRAGEngine:
                 "chunk_overlap_token_size": int(settings.lightrag_chunk_overlap_token_size),
                 # `C` (used for pre-chunked documents) dispatches to this
                 # callable; everything else keeps LightRAG's own chunkers.
-                "chunking_func": self._dispatch_chunking,
+                # It must be a plain closure, not a bound method: LightRAG's
+                # `__post_init__` runs `asdict(self)`, which deep-copies every
+                # field — a `self._dispatch_chunking` would drag the engine's
+                # `threading.Lock`s through `copy.deepcopy` and fail with
+                # "cannot pickle '_thread.lock' object".
+                "chunking_func": self._make_chunking_func(),
             }
             if self.workspace:
                 kwargs["workspace"] = self.workspace
@@ -210,7 +215,7 @@ class LightRAGEngine:
 
         `prechunked`, when given, is the exact slice list to index instead of
         re-chunking: the request selects LightRAG's ``C`` strategy, whose
-        dispatch goes through `_dispatch_chunking`, and the slices are
+        dispatch goes through `_make_chunking_func`, and the slices are
         registered for the duration of this call. Without it, LightRAG's
         chunker would produce a second, different split of the same text, so
         the download and the index would disagree.
@@ -235,7 +240,7 @@ class LightRAGEngine:
         """Index caller-provided slices through LightRAG's ``C`` strategy.
 
         The slices are keyed by a hash of the normalised text they belong to.
-        `_dispatch_chunking` returns them for that key and falls back to the
+        `_make_chunking_func` returns them for that key and falls back to the
         fixed token chunker for any other text, so a concurrent insert of a
         different document cannot receive these slices.
         """
@@ -258,22 +263,30 @@ class LightRAGEngine:
             finally:
                 self._prechunked.pop(key, None)
 
-    def _dispatch_chunking(self, tokenizer, content, split_by_character=None,
-                           split_by_character_only=False,
-                           chunk_overlap_token_size=None,
-                           chunk_token_size=None):
-        """LightRAG's legacy 6-arg chunker callback.
+    def _make_chunking_func(self):
+        """LightRAG's legacy 6-arg chunker callback, bound to this engine.
 
-        Registered slices win; anything else is chunked exactly as LightRAG
-        would have chunked it, so the callback is transparent to the engine.
+        A closure rather than a bound method: see the `chunking_func` comment in
+        `start()`. Everything it touches (`_prechunked`, `_slice_key`) is module
+        level, so the engine's locks never enter the closure.
         """
-        rows = self._prechunked.get(_slice_key(content))
-        if rows is not None:
-            return [dict(row) for row in rows]
-        from lightrag.chunker import chunking_by_token_size
-        return chunking_by_token_size(
-            tokenizer, content, split_by_character, split_by_character_only,
-            chunk_overlap_token_size, chunk_token_size)
+        registered = self._prechunked
+
+        def chunking_func(tokenizer, content, split_by_character=None,
+                          split_by_character_only=False,
+                          chunk_overlap_token_size=None,
+                          chunk_token_size=None):
+            """Registered slices win; anything else is chunked exactly as
+            LightRAG would have chunked it, so the callback is transparent."""
+            rows = registered.get(_slice_key(content))
+            if rows is not None:
+                return [dict(row) for row in rows]
+            from lightrag.chunker import chunking_by_token_size
+            return chunking_by_token_size(
+                tokenizer, content, split_by_character, split_by_character_only,
+                chunk_overlap_token_size, chunk_token_size)
+
+        return chunking_func
 
     def delete_document(self, doc_id: str) -> dict:
         """Remove one document, its chunks and its graph contributions."""
@@ -440,10 +453,6 @@ class LightRAGEngine:
         }
 
 
-_engine: LightRAGEngine | None = None
-_engine_lock = threading.Lock()
-
-
 def _as_text(content: str | list[str]) -> str:
     """The text a pre-chunked insert belongs to (the first document)."""
     if isinstance(content, str):
@@ -458,17 +467,19 @@ def _slice_key(text: str) -> str:
 
 
 def get_engine() -> LightRAGEngine:
-    """Process-wide engine, created on first use."""
-    global _engine
-    with _engine_lock:
-        if _engine is None:
-            _engine = LightRAGEngine()
-        return _engine
+    """The engine reads and ingest share.
+
+    Deliberately delegates to `ingest.query_engine()`: a standalone engine here
+    would be a *second* LightRAG instance with its own working directory, so it
+    never saw what ingest wrote (the bug that made an indexed document answer
+    with "no-context"). Tests replace either this function or
+    `ingest.query_engine`.
+    """
+    from rag_workbench.services import ingest
+    return ingest.query_engine()
 
 
 def shutdown_engine() -> None:
-    global _engine
-    with _engine_lock:
-        engine, _engine = _engine, None
-    if engine is not None:
-        engine.stop()
+    """Compatibility shim: the engine lives in the ingest pool now."""
+    from rag_workbench.services import ingest
+    ingest.shutdown_pool()

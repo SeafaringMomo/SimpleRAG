@@ -253,7 +253,7 @@ def test_a_prechunked_insert_registers_its_slices_by_text_hash() -> None:
     key = lightrag_engine._slice_key(lightrag_engine._as_text(text))
     engine._prechunked[key] = [{"content": "甲", "tokens": 1, "chunk_order_index": 0}]
 
-    rows = engine._dispatch_chunking(None, text, None, False, 10, 120)
+    rows = engine._make_chunking_func()(None, text, None, False, 10, 120)
 
     assert [row["content"] for row in rows] == ["甲"]
 
@@ -268,6 +268,98 @@ def test_a_different_text_falls_back_to_lightrags_chunker() -> None:
     engine._prechunked = {}
 
     from lightrag.utils import TiktokenTokenizer
-    rows = engine._dispatch_chunking(TiktokenTokenizer(), "abcdef", None, False, 0, 120)
+    rows = engine._make_chunking_func()(TiktokenTokenizer(), "abcdef", None, False, 0, 120)
 
     assert rows and rows[0]["content"]
+
+
+# ------------------------------------------------------------ job accounting
+def _stub_document(monkeypatch, tmp_path):
+    """A staged document whose archive write fails at the MinIO step."""
+    from rag_workbench.services import staging
+
+    class FakeStaging:
+        staging_dir = str(tmp_path / "staging")
+
+        @staticmethod
+        def load_chunks(doc_id):
+            return [SimpleNamespace(index=0, content="正文")]
+
+        @staticmethod
+        def load_text(doc_id):
+            return "正文"
+
+        @staticmethod
+        def load_manifest(doc_id):
+            return {"filename": "报告.pdf", "chunker": "fixed"}
+
+        @staticmethod
+        def source_path(doc_id):
+            return tmp_path / "source.pdf"
+
+    (tmp_path / "source.pdf").write_bytes(b"%PDF")
+    for name in ("load_chunks", "load_text", "load_manifest", "source_path"):
+        monkeypatch.setattr(staging, name, getattr(FakeStaging, name))
+
+
+def test_an_archive_failure_marks_the_item_failed(monkeypatch, tmp_path) -> None:
+    """A failed write must not leave the item `running` under a `completed` job.
+
+    `run_ingest_job` decides the job status by counting items with
+    `status == "failed"`; if the failure only reached the step table, the job
+    was reported as completed and the UI showed a spinner forever.
+    """
+    items: list[dict] = []
+    monkeypatch.setattr(ingest, "update_job_item",
+                        lambda job_id, doc_id, **kw: items.append(kw))
+    monkeypatch.setattr(ingest, "record_job_step", lambda *a, **k: None)
+
+    def explode(*_args, **_kwargs):
+        raise RuntimeError("object key has invalid characters")
+
+    monkeypatch.setattr(ingest, "put_bytes", explode)
+    _stub_document(monkeypatch, tmp_path)
+    plan = ingest.plan(minio=True, milvus=False, neo4j=False)
+
+    with pytest.raises(RuntimeError):
+        ingest.ingest_document(job_id="j1", doc_id="d1", targets=plan.targets, plan=plan)
+
+    assert items[-1]["status"] == "failed"
+    assert "invalid characters" in items[-1]["error"]
+
+
+def test_the_chunker_callback_is_not_a_bound_method() -> None:
+    """LightRAG deep-copies every constructor field via `asdict(self)`.
+
+    A bound method carries its `self` — an engine holding `threading.Lock`s —
+    so passing one as `chunking_func` crashed construction with
+    "cannot pickle '_thread.lock' object". The callback must be a closure.
+    """
+    import copy
+    from rag_workbench.services import lightrag_engine
+
+    engine = lightrag_engine.LightRAGEngine.__new__(lightrag_engine.LightRAGEngine)
+    engine._prechunk_lock = __import__("threading").Lock()
+    engine._prechunked = {}
+
+    callback = engine._make_chunking_func()
+
+    assert getattr(callback, "__self__", None) is None
+    copy.deepcopy(callback)  # must not raise
+
+
+def test_an_illegal_milvus_database_is_sanitised_before_use() -> None:
+    """`apptest-database` is rejected by Milvus; both engines must sanitise it."""
+    targets = ingest.Targets(minio=False, milvus=True, neo4j=False,
+                             milvus_database="apptest-database")
+
+    assert targets.milvus_database == "apptest_database"
+    assert targets.describe()["milvus_database"] == "apptest_database"
+
+
+def test_the_pool_key_uses_the_sanitised_database() -> None:
+    targets = ingest.Targets(milvus_database="app-test-db")
+    engine = ingest.EnginePool  # API shape only; key() is a static method
+
+    assert engine.key(None, profile="full", milvus_database=targets.milvus_database)[1] \
+        == "app_test_db"

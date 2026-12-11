@@ -241,7 +241,8 @@ LightRAG 自己读取的键（`config.py` 不读）另有一组，键名与本�
 `MAX_ASYNC_LLM`（LLM 并发）、`EMBEDDING_FUNC_MAX_ASYNC`（embedding 并发）。
 完整清单见 `.env.example` 的 LightRAG 段。
 
-使用 Neo4j 时需安装驱动：`uv pip install 'neo4j>=5,<7'`。
+Neo4j 驱动已作为运行时依赖写在 `pyproject.toml`（`neo4j>=5,<7`），`uv sync` 会一并安装；
+图谱入库（勾选 Neo4j）依赖它。
 
 **接入流程（新流程）**：切分页先把文件解析一次，切片与原件写入本地暂存区；入库页再按所选
 目标写入 MinIO / Milvus / Neo4j。LightRAG 的实体抽取只发生在勾选 Neo4j 时。失败只影响当前
