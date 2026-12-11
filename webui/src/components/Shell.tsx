@@ -1,8 +1,8 @@
 import { useEffect } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import {
-  ArrowLeftRight, Database, FileText, LayoutDashboard, MessageSquare,
-  Moon, Settings, Share2, Sun, BarChart3,
+  ArrowLeftRight, Database, FileText, HardDrive, LayoutDashboard,
+  MessageSquare, Moon, Settings, Share2, Sun, BarChart3,
 } from 'lucide-react'
 import { useAppStore } from '../store'
 import { useQuery } from '@tanstack/react-query'
@@ -57,6 +57,10 @@ export default function Shell() {
           </NavLink>
         ))}
         <div className="sidebar__foot">
+          <NavLink to="/storage"
+                   className={({ isActive }) => `nav-link${isActive ? ' nav-link--active' : ''}`}>
+            <HardDrive size={16} /> 存储设置
+          </NavLink>
           <NavLink to="/settings"
                    className={({ isActive }) => `nav-link${isActive ? ' nav-link--active' : ''}`}>
             <Settings size={16} /> 设置

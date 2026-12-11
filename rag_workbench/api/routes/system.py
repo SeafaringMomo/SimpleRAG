@@ -19,6 +19,9 @@ from rag_workbench.core.usage_store import get_setting, set_settings
 
 router = APIRouter()
 
+# One probe at a time; see `_health`.
+_probe_lock = asyncio.Lock()
+
 
 class ModelSelection(BaseModel):
     chat_model: str
@@ -98,23 +101,30 @@ async def reset_storage_settings():
 
 @router.get("/api/health")
 async def health():
-    now = time.monotonic()
-    if (runtime.health_cache["value"] is not None
-            and now - runtime.health_cache["time"] < settings.health_cache_seconds):
-        return runtime.health_cache["value"]
-    with runtime.health_lock:
-        now = time.monotonic()
-        if (runtime.health_cache["value"] is not None
-                and now - runtime.health_cache["time"] < settings.health_cache_seconds):
-            return runtime.health_cache["value"]
-        value = {"models": registry.health(), "services": await service_health()}
-        runtime.health_cache.update(time=now, value=value)
-        return value
+    """Cached report; a probe calls every model, so the poll must stay cheap."""
+    return await _health(use_cache=True)
 
 
 @router.post("/api/health/check")
 async def check_health():
-    return await health()
+    """Force a fresh probe — the Overview page's "重新检测" button."""
+    return await _health(use_cache=False)
+
+
+async def _health(*, use_cache: bool) -> dict:
+    # Serialised on the event loop: a probe calls every model and both stores,
+    # so two concurrent ones would double the load for no gain. An asyncio lock
+    # is safe to hold across the awaits below; `runtime.health_lock` is not.
+    async with _probe_lock:
+        now = time.monotonic()
+        cached = runtime.health_cache["value"]
+        if (use_cache and cached is not None
+                and now - runtime.health_cache["time"] < settings.health_cache_seconds):
+            return cached
+        value = {"models": await asyncio.to_thread(registry.health),
+                 "services": await service_health()}
+        runtime.health_cache.update(time=now, value=value)
+        return value
 
 
 async def service_health():

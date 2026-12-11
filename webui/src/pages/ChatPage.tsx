@@ -7,7 +7,6 @@ import remarkGfm from 'remark-gfm'
 import rehypeSanitize from 'rehype-sanitize'
 import { post } from '../api/client'
 import { Card, Empty } from '../components/ui'
-
 interface Source {
   text?: string
   source?: string
@@ -38,19 +37,30 @@ const MODES = [
   { value: 'naive', label: '仅向量' },
 ] as const
 
-/** Ask the indexed LightRAG store. Answers render as sanitised Markdown. */
+type Engine = 'lightrag' | 'native'
+
+/**
+ * Ask an indexed store.
+ *
+ * `lightrag` uses the graph index; `native` uses the workbench chunk store and
+ * takes `use_rag` instead of a retrieval mode. The two engines are exclusive,
+ * so the controls switch with the selected one. Answers render as sanitised
+ * Markdown in both cases.
+ */
 export default function ChatPage() {
   const [message, setMessage] = useState('')
+  const [engine, setEngine] = useState<Engine>('lightrag')
   const [mode, setMode] = useState<(typeof MODES)[number]['value']>('mix')
+  const [useRag, setUseRag] = useState(true)
   const [topK, setTopK] = useState(5)
   const [turns, setTurns] = useState<Turn[]>([])
 
   const ask = useMutation({
     mutationFn: (question: string) => post<ChatResponse>('/api/chat', {
       message: question,
-      use_rag: true,
-      engine: 'lightrag',
-      lightrag_mode: mode,
+      use_rag: engine === 'native' ? useRag : false,
+      engine,
+      lightrag_mode: engine === 'lightrag' ? mode : 'mix',
       top_k: topK,
       conversation_history: turns.slice(-10).map(turn => ({
         role: turn.role, content: turn.content,
@@ -90,12 +100,25 @@ export default function ChatPage() {
         title="对话"
         actions={
           <>
-            <select className="select" style={{ width: 190 }} value={mode}
-                    onChange={event => setMode(event.target.value as typeof mode)}>
-              {MODES.map(option => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
+            <select className="select" style={{ width: 120 }} value={engine}
+                    onChange={event => setEngine(event.target.value as Engine)}>
+              <option value="lightrag">LightRAG 图谱</option>
+              <option value="native">原生检索</option>
             </select>
+            {engine === 'lightrag' ? (
+              <select className="select" style={{ width: 190 }} value={mode}
+                      onChange={event => setMode(event.target.value as typeof mode)}>
+                {MODES.map(option => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+            ) : (
+              <label className="checkbox" title="关闭后不检索，直接由模型回答">
+                <input type="checkbox" checked={useRag}
+                       onChange={event => setUseRag(event.target.checked)} />
+                <span className="checkbox__title">使用检索</span>
+              </label>
+            )}
             <label className="field" style={{ width: 90 }}>
               <span className="field__label">Top K</span>
               <input className="input" type="number" min={1} max={30} value={topK}

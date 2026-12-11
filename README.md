@@ -8,7 +8,7 @@
 
 | 页面 | 说明 |
 | --- | --- |
-| 总览 | 流程入口与最近任务；本地暂存区占用；模型；Token 用量 |
+| 总览 | 流程入口与最近任务；本地暂存区占用；模型选择；服务连通状态；Token 用量 |
 | 文档切分 | **独立页面**。上传 → 解析 → 切分，结果只写入本地暂存区，不建索引。迅速切分（固定 token）与 AI 辅助切分（模型识别语义断点）；可选生成问答对；可选 MinerU 解析并可下载解析产物；切片预览与 ZIP 下载 |
 | 文档入库 | **独立页面**。三个互相独立的开关：MinIO（原件与切片包）、Milvus（向量）、Neo4j（图谱）。可设置 bucket、Milvus 数据库 / workspace；Milvus collection 名由 LightRAG 决定，页面只读展示 |
 | 知识图谱 | 浏览 LightRAG 从文档中抽取的实体关系图：按连接度列出实体、模糊搜索、点选实体展开子图；Canvas 力导向布局（sigma + graphology），支持缩放、拖拽、查看实体属性 |
@@ -16,6 +16,7 @@
 | 文档转换 | MinerU 批量转换，产出统一 JSON（`schema: rag.document`）+ Markdown；可下载 ZIP |
 | Token 用量 | 按模型统计调用次数与 Token、最近调用明细 |
 | 设置 | 切分 / AI 切分 / 问答对 / MinerU / 入库默认值五组；各页面的齿轮图标直接跳到对应分组 |
+| 存储设置 | 在线修改 MinIO / Milvus 地址、测试连接、恢复 .env 默认；展示两套 bucket 与 collection |
 
 ## 服务拓扑：外部组件均为远程服务
 
@@ -76,7 +77,7 @@ cd ../rag-store && docker run --rm -p 127.0.0.1:8765:8765 rag-store
 
 打开 `http://127.0.0.1:8000`（地址与端口由 `.env` 的 `HOST` / `PORT` 决定），API 文档在 `/docs`。
 
-工作目录无关：`web/`、`data/`、`logs/` 与 `.env` 都由 `rag_workbench/paths.py` 按包位置定位，从任意目录启动、或把整个项目目录搬走后都指向同一处。
+工作目录无关：`webui/`、`data/`、`logs/` 与 `.env` 都由 `rag_workbench/paths.py` 按包位置定位，从任意目录启动、或把整个项目目录搬走后都指向同一处。
 
 ### 两步流程：先切分，再入库
 
@@ -147,7 +148,7 @@ uv sync
 app.py                 薄启动器，re-export app，保留 `uvicorn app:app`
 rag_workbench/        应用包
   config.py            环境配置
-  paths.py             项目根 / web / webui / data / logs 定位
+  paths.py             项目根 / webui / data / logs 定位
   logging_config.py    日志
   core/                usage_store（SQLite 账本）、model_registry、settings_store、object_store
   parsing/             document_parser（统一文档 schema）、mineru_client
@@ -161,10 +162,9 @@ rag_workbench/        应用包
 webui/                 React 19 + TypeScript 前端（有构建步骤）
   src/api/             唯一的请求边界：client.ts、endpoints.ts、types.ts
   src/components/      壳层与共享组件；split/、ingest/ 为两页专用
-  src/pages/           总览、切分、入库、图谱、问答、转换、用量、设置
+  src/pages/           总览、切分、入库、图谱、问答、转换、用量、设置、存储
   src/styles/          设计令牌与全局样式
   dist/                构建产物，由 FastAPI 挂到 /
-web/                   旧的零构建 ES 模块前端，保留在 /web 与 /legacy
 scripts/               运维 notebook
 tests/
 LightRAG/              上游 LightRAG 源码（git-ignored；运行时由 sys.path 直接 import）
@@ -253,7 +253,7 @@ LightRAG 自己读取的键（`config.py` 不读）另有一组，键名与本�
 ## WebUI
 
 前端是 **React 19 + TypeScript + Vite**，源码在 `webui/`，构建产物 `webui/dist/` 由
-FastAPI 挂在 `/`；旧的零构建 ES 模块前端仍在 `web/`，可从 `/web` 或 `/legacy` 访问。
+FastAPI 挂在 `/`；没有构建产物时 `/` 返回 503 并提示构建命令，不再有第二套界面。
 
 ```bash
 cd webui

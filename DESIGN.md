@@ -61,7 +61,7 @@ webui/src  ──vite build──▶  webui/dist  ──StaticFiles──▶  Fa
 ```
 
 - 新增 `paths.WEBUI_DIST = PROJECT_ROOT / "webui" / "dist"`。
-- `app.py`：`dist/index.html` 存在时挂载 `StaticFiles(directory=WEBUI_DIST, html=True)` 并接管 `/`；不存在时回退到旧 `web/`（`/legacy`），启动日志给出明确警告。
+- `app.py`：`dist/index.html` 存在时接管 `/`；不存在时 `/` 返回 503 并提示构建命令。旧 `web/` 已删除，不再有 `/legacy`。
 - 开发：`npm run dev`，Vite 代理 `/api` → `http://127.0.0.1:8000`。
 - **构建产物不提交**：`.gitignore` 增加 `webui/node_modules/`、`webui/dist/`。发布环境执行 `npm ci && npm run build`。
 
@@ -637,7 +637,7 @@ LIGHTRAG_ENGINE_POOL_SIZE=6
 | 已入库 native 文档 | 保留可检索；切分页不再提供 native 选项 |
 | 已入库 lightrag 文档 | 正常；`ingest_profile` 回填为 `full` |
 | `chunksets/` 中的旧切片 | 读取时支持；写入统一走暂存区 |
-| 旧 `web/` | 保留在 `/legacy` 一个版本，随后删除 |
+| 旧 `web/` | 已删除；新 UI 补齐存储设置、健康检查与模型选择后才移除 |
 | 旧 API | 保留一个版本，返回 `Deprecation` 头 |
 | `ingest_tasks` | 只读保留；新任务写 `jobs` |
 | `LightRAG` extra | 从 `pyproject.toml` 删除；文档改说明运行时路径 |
@@ -710,7 +710,7 @@ P0–P6 不依赖前端与 rag_mcp，可独立验证。
 ## 14. 待确认问题
 
 1. **React 还是 Vue**：本方案选 React（可复用 LightRAG 的图谱与组件）。若坚持 Vue，需要额外重写图谱与检索页，工期增加约一周。
-2. **旧 `web/` 是否保留 `/legacy`**：建议保留一个版本便于对照，之后删除。
+2. ~~旧 `web/` 是否保留 `/legacy`~~：已决，删除。
 3. **`graph` profile（只入库 Neo4j、不写 Milvus）是否保留**：保留则界面需要显著警告「写入后无法检索，需重建向量」；也可以改为「勾选 Neo4j 时强制写入 Milvus」。
 4. **问答对导出格式**：本方案为 ZIP（JSONL + CSV + manifest）。若只需要单一 JSONL，可去掉 CSV 与 manifest。
 5. **切分页是否需要「切分后自动生成问答对」以外的批量操作**：例如对已有切片补生成问答对、批量删除切片。当前设计支持补生成，未提供批量删除。

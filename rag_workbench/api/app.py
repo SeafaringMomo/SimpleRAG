@@ -13,14 +13,14 @@ import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from rag_workbench.api import runtime
 from rag_workbench.api.routes import (chat, conversions, documents, graph, ingest,
-                                  settings as settings_routes, split, system,
-                                  usage)
-from rag_workbench.paths import WEB_DIR, WEBUI_DIST
+                                      settings as settings_routes, split, system,
+                                      usage)
+from rag_workbench.paths import WEBUI_DIST
 
 logger = logging.getLogger("rag-workbench")
 
@@ -35,10 +35,6 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="RAG Model Workbench", version=APP_VERSION, lifespan=lifespan)
-# The legacy ES-module shell stays available at /web and under /legacy while the
-# React build is rolled out; the new UI owns / when its build output exists.
-app.mount("/web", StaticFiles(directory=str(WEB_DIR)), name="web")
-app.mount("/legacy", StaticFiles(directory=str(WEB_DIR), html=True), name="legacy")
 
 
 @app.middleware("http")
@@ -60,11 +56,14 @@ async def request_log(request: Request, call_next):
 
 @app.get("/")
 async def home():
-    """Serve the built React UI when present, else the legacy shell."""
+    """Serve the built React UI, or explain how to build it."""
     index = WEBUI_DIST / "index.html"
     if index.is_file():
         return FileResponse(index)
-    return FileResponse(WEB_DIR / "index.html")
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "The Web UI has not been built. Run "
+                           "`npm ci && npm run build` in webui/ and restart."})
 
 
 app.include_router(system.router)
@@ -91,8 +90,8 @@ def _mount_webui() -> None:
         logger.info("Web UI: serving the React build from %s", WEBUI_DIST)
     else:
         logger.warning(
-            "Web UI: no React build at %s; serving the legacy shell. "
-            "Run `npm ci && npm run build` in webui/ to enable the new UI.",
+            "Web UI: no React build at %s; `/` answers 503 until "
+            "`npm ci && npm run build` has been run in webui/.",
             WEBUI_DIST)
 
 
@@ -113,7 +112,7 @@ async def spa_fallback(path: str):
         raise HTTPException(404, "Not found")
     index = WEBUI_DIST / "index.html"
     if not index.is_file():
-        raise HTTPException(404, "Not found")
+        raise HTTPException(503, "The Web UI has not been built")
     return FileResponse(index)
 
 

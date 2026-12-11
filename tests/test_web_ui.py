@@ -1,97 +1,94 @@
-"""Static UI checks that a browser would otherwise be the first to catch.
+"""The served UI contract: one frontend, the React build at `/`.
 
-The frontend has no build step, so a typo in an import specifier or a stylesheet
-link is only found when a page fails to load. These tests walk the shipped
-files: every ES module import resolves, every `<link rel="stylesheet">` exists,
-and every module registers the view its section declares.
+The React sources are typechecked and tested by `npm run build` / `npm test`;
+what the Python suite owns is the seam between FastAPI and that build:
+
+- `/` serves the build when it exists and answers 503 (not a stale fallback)
+  when it does not;
+- client-side routes get the shell, while an unknown `/api/...` path stays a
+  JSON 404;
+- the frontend sources call the endpoints the backend actually registers.
+
+The last one is a cheap cross-check: `webui/src/api/endpoints.ts` is the single
+place URLs are written, so every path it contains must exist in the OpenAPI
+document.
 """
 from __future__ import annotations
 
 import re
 
-import pytest
-
 from fastapi.testclient import TestClient
 
 from rag_workbench.api.app import app
-from rag_workbench.paths import WEB_DIR
+from rag_workbench.paths import WEBUI_DIR, WEBUI_DIST
 
-IMPORT_RE = re.compile(r"""\bimport\s+(?:[^'"]*?\bfrom\s*)?['"](\.[^'"]+)['"]""")
-MODULE_ENTRY_RE = re.compile(r"window\.Workbench\.register\(\s*['\"]([^'\"]+)['\"]")
-STYLESHEET_RE = re.compile(r"""<link[^>]+rel=["']stylesheet["'][^>]+href=["']([^"']+)["']""")
+ENDPOINT_RE = re.compile(r"""['"`](/api/[^'"`?\s]*)""")
 
 
-def web_files() -> list:
-    return sorted(WEB_DIR.glob('*.js'))
+def built() -> bool:
+    return (WEBUI_DIST / "index.html").is_file()
 
 
-@pytest.mark.parametrize('path', web_files(), ids=lambda p: p.name)
-def test_every_module_import_resolves(path) -> None:
-    for specifier in IMPORT_RE.findall(path.read_text(encoding='utf-8')):
-        target = (path.parent / specifier).resolve()
-        assert target.is_file(), f'{path.name} imports missing {specifier}'
+def test_the_frontend_has_exactly_one_entrypoint() -> None:
+    """`webui/` is the only UI; there is no second copy to drift from."""
+    assert (WEBUI_DIR / "index.html").is_file()
+    assert (WEBUI_DIR / "src" / "main.tsx").is_file()
+    assert not (WEBUI_DIR.parent / "web").exists(), "legacy web/ must stay deleted"
 
 
-def test_index_links_only_existing_stylesheets() -> None:
-    html = (WEB_DIR / 'index.html').read_text(encoding='utf-8')
-    for href in STYLESHEET_RE.findall(html):
-        name = href.rsplit('/', 1)[-1]
-        assert (WEB_DIR / name).is_file(), f'index.html links missing {href}'
+def test_the_root_serves_the_build_or_explains_how_to_make_it() -> None:
+    response = TestClient(app).get("/")
 
-
-def test_every_section_with_a_module_is_registered() -> None:
-    """`app.js` imports a module per view; each must register that view name."""
-    html = (WEB_DIR / 'index.html').read_text(encoding='utf-8')
-    sections = set(re.findall(r'<section id="([^"]+)" class="view', html))
-    # The shell renders `overview` itself and `convert` is registered under the
-    # view name while its file is `conversions.js`, so the set is explicit.
-    expected = {'overview', 'documents', 'graph', 'convert', 'chat', 'usage', 'storage'}
-    assert sections <= expected, f'unexpected sections: {sections - expected}'
-    registered = set()
-    for path in web_files():
-        registered.update(MODULE_ENTRY_RE.findall(path.read_text(encoding='utf-8')))
-    # `app.js` is the one place that knows which file backs which view; the
-    # check reads that list rather than guessing from file names.
-    pairs = re.findall(r"\['([a-z]+)', '([a-z]+)'\]", (WEB_DIR / 'app.js').read_text(encoding='utf-8'))
-    expected_views = {view for view, _ in pairs}
-    assert expected_views == expected - {'overview'}, f'shell loads {expected_views}'
-    missing = expected_views - registered
-    assert not missing, f'views without a registering module: {sorted(missing)}'
-
-
-def test_the_root_serves_the_react_build_or_the_legacy_shell() -> None:
-    """`/` prefers the built React UI; without a build it falls back to `web/`.
-
-    The build is a `dist/` artifact that is git-ignored, so the fallback path is
-    what a fresh checkout gets. Both must answer 200 and return the entry document,
-    never a JSON 404.
-    """
-    from rag_workbench.paths import WEBUI_DIST
-    response = TestClient(app).get('/')
-    assert response.status_code == 200
-    assert 'text/html' in response.headers['content-type']
-    if (WEBUI_DIST / 'index.html').is_file():
+    if built():
+        assert response.status_code == 200
+        assert "text/html" in response.headers["content-type"]
         assert '<div id="root">' in response.text
     else:
-        assert 'web/app.js' in response.text
+        # A fresh checkout has no dist/: saying so beats serving nothing.
+        assert response.status_code == 503
+        assert "npm run build" in response.json()["detail"]
 
 
-def test_a_client_route_returns_the_react_shell_but_an_api_typo_stays_404() -> None:
-    """Deep links belong to the client router; unknown API paths do not."""
-    from rag_workbench.paths import WEBUI_DIST
+def test_client_routes_get_the_shell_but_api_typos_stay_404() -> None:
     client = TestClient(app)
-    if (WEBUI_DIST / 'index.html').is_file():
-        deep_link = client.get('/settings/qa')
+    if built():
+        deep_link = client.get("/settings/qa")
         assert deep_link.status_code == 200
         assert '<div id="root">' in deep_link.text
-    api_typo = client.get('/api/definitely-not-a-route')
+    else:
+        assert client.get("/settings/qa").status_code == 503
+
+    api_typo = client.get("/api/definitely-not-a-route")
     assert api_typo.status_code == 404
-    assert api_typo.headers['content-type'].startswith('application/json')
+    assert api_typo.headers["content-type"].startswith("application/json")
+
+
+def test_every_frontend_endpoint_exists_on_the_server() -> None:
+    """A renamed backend route must fail here, not in the browser."""
+    source = (WEBUI_DIR / "src" / "api" / "endpoints.ts").read_text(encoding="utf-8")
+    paths = sorted(set(ENDPOINT_RE.findall(source)))
+    assert paths, "endpoints.ts must contain absolute /api URLs"
+
+    spec = TestClient(app).get("/openapi.json").json()["paths"]
+    missing = []
+    for path in paths:
+        # `/api/split/documents/${docId}/chunks?offset=0` → a concrete instance
+        # to compare against the OpenAPI template (`{doc_id}`).
+        literal = re.sub(r"\$\{[^}]+\}", "x", path.split("?")[0])
+        if not any(_matches(template, literal) for template in spec):
+            missing.append(path)
+    assert not missing, f"frontend calls unregistered paths: {missing}"
+
+
+def _matches(template: str, literal: str) -> bool:
+    """Whether a concrete path fits a FastAPI path template."""
+    pattern = re.sub(r"\{[^}]+\}", "[^/]+", re.escape(template).replace(r"\{", "{").replace(r"\}", "}"))
+    return re.fullmatch(pattern, literal) is not None
 
 
 def test_config_reports_the_app_version_for_the_header() -> None:
     """/api/config feeds the header's version badge; without the key it shows '—'."""
     from rag_workbench.api import runtime
-    response = TestClient(app).get('/api/config')
+    response = TestClient(app).get("/api/config")
     assert response.status_code == 200
-    assert response.json()['version'] == runtime.APP_VERSION
+    assert response.json()["version"] == runtime.APP_VERSION

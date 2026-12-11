@@ -8,6 +8,7 @@ import ChatPage from './pages/ChatPage'
 import ConversionsPage from './pages/ConversionsPage'
 import UsagePage from './pages/UsagePage'
 import SettingsPage from './pages/SettingsPage'
+import StoragePage from './pages/StoragePage'
 
 // sigma + graphology are by far the heaviest dependency and only the graph page
 // needs them, so they load on first visit instead of with the shell.
@@ -34,6 +35,7 @@ export default function App() {
         <Route path="usage" element={<UsagePage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="settings/:group" element={<SettingsPage />} />
+        <Route path="storage" element={<StoragePage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

@@ -1,15 +1,36 @@
 /** One function per endpoint; components never build URLs themselves. */
 import { del, download, get, post, postForm, put } from './client'
 import type {
-  AppConfig, ChunkSet, Chunker, DocumentRow, EstimateResponse,
+  AppConfig, ChunkSet, Chunker, DocumentRow, EstimateResponse, HealthReport,
   IngestJobResponse, IngestRequest, IngestTargetsReport, Job, QAPairs,
-  SettingsGroup, SettingsGroups, StagingUsage,
+  SettingsGroup, SettingsGroups, StagingUsage, StorageProbeResult,
+  StorageSettings,
 } from './types'
 
 // ------------------------------------------------------------------- config
 export const fetchConfig = () => get<AppConfig>('/api/config')
 export const fetchDocuments = () => get<DocumentRow[]>('/api/documents')
 export const fetchStaging = () => get<StagingUsage>('/api/split/staging')
+
+// ------------------------------------------------- models, health, storage
+export const saveModelSelection = (chatModel: string, embeddingModel: string) =>
+  put<{ chat_model: string; embedding_model: string }>('/api/settings/models', {
+    chat_model: chatModel,
+    embedding_model: embeddingModel,
+  })
+
+export const fetchHealth = () => get<HealthReport>('/api/health')
+export const checkHealth = () => post<HealthReport>('/api/health/check')
+
+export const fetchStorage = () => get<StorageSettings>('/api/storage')
+export const saveStorage = (body: {
+  milvus_host: string
+  milvus_port: number
+  minio_host: string
+  minio_port: number
+}) => put<StorageSettings>('/api/storage', body)
+export const probeStorage = () => post<StorageProbeResult>('/api/storage/probe')
+export const resetStorage = () => post<StorageSettings>('/api/storage/reset')
 
 // -------------------------------------------------------------------- split
 export interface SplitForm {

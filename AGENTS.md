@@ -19,7 +19,7 @@ This repository never imports that package: it holds only the client side
 app.py                 thin launcher: re-exports the app so `uvicorn app:app` works
 rag_workbench/         the application package
   config.py            environment settings (relative paths resolve against the project root)
-  paths.py             PROJECT_ROOT / WEB_DIR / DATA_DIR / LOGS_DIR / ENV_FILE
+  paths.py             PROJECT_ROOT / WEBUI_DIR / DATA_DIR / LOGS_DIR / ENV_FILE
   logging_config.py    logging setup
   core/                model_registry, usage_store (SQLite ledger), settings_store, object_store
   parsing/             document_parser (unified document schema), mineru_client
@@ -37,7 +37,6 @@ webui/                 React 19 + TypeScript UI, built to dist/ and served at /
   src/components/      Shell + shared ui; split/ and ingest/ hold page-specific parts
   src/pages/           one file per page
   src/styles/          tokens.css + app.css
-web/                   legacy zero-build ES modules, still served at /web and /legacy
 scripts/               operational notebooks
 tests/
 LightRAG/              upstream checkout, imported from sys.path at runtime, git-ignored
@@ -156,12 +155,14 @@ the only module that calls `fetch`: every call resolves to a parsed body or thro
 `ApiError`, and downloads bypass JSON parsing. `endpoints.ts` has one function per
 endpoint — components never build URLs. Server data lives in react-query; only
 theme and toasts are global (zustand). `webui/dist/` is git-ignored and mounted at
-`/`; without a build the server falls back to the legacy `web/` shell, and unknown
+`/`; without a build `/` answers 503 with the build command, and unknown
 `/api/*` paths must stay 404 rather than return the HTML shell. Model output is
 rendered with `react-markdown` + `rehype-sanitize` — never `innerHTML`.
 
-The legacy ES-module UI in `web/` is kept at `/web` and `/legacy`; it is not
-developed further, so a change there needs a reason.
+`webui/` is the only UI. When serving the build it also has to keep client-side
+routes working (the SPA fallback) without swallowing unknown `/api/*` paths —
+`tests/test_web_ui.py` pins that seam and cross-checks every URL in
+`endpoints.ts` against the OpenAPI document.
 
 ## Configuration
 

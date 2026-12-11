@@ -140,6 +140,68 @@ export interface StagingUsage {
   bytes: number
 }
 
+/** `/api/storage`: runtime overrides layered over the `.env` defaults. */
+export interface StorageEndpoint {
+  host: string
+  port: number
+}
+
+export interface StorageSettings {
+  milvus: StorageEndpoint & {
+    uri: string
+    database: string
+    collection: string
+    console_url: string
+    console_port: number
+  }
+  minio: StorageEndpoint & {
+    endpoint: string
+    bucket: string
+    lightrag_bucket: string
+    console_url: string
+    console_port: number
+    secure: boolean
+  }
+  env: { milvus_uri: string; minio_endpoint: string }
+  version?: string
+}
+
+export interface StorageProbeResult {
+  milvus: {
+    status: 'connected' | 'error'
+    uri?: string
+    database?: string
+    collections?: string[]
+    error?: string
+  }
+  minio: {
+    status: 'connected' | 'error'
+    endpoint?: string
+    bucket?: string
+    buckets?: string[]
+    error?: string
+  }
+}
+
+export interface ServiceHealth {
+  name: string
+  status: string
+  error?: string
+}
+
+export interface ModelHealth {
+  name: string
+  category: string
+  status: 'connected' | 'error'
+  latency_ms: number
+  error?: string
+}
+
+export interface HealthReport {
+  models: ModelHealth[]
+  services: ServiceHealth[]
+}
+
 export interface SettingsGroups {
   'chunking': Record<string, number>
   'ai-chunking': Record<string, number | string | boolean>

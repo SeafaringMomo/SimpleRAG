@@ -8,7 +8,7 @@ A single-user FastAPI web prototype: OpenAI-compatible model health checks and c
 
 | Page | Description |
 | --- | --- |
-| Overview | Pipeline entry points and recent jobs; staging footprint; models; token usage |
+| Overview | Pipeline entry points and recent jobs; staging footprint; model selection; service health; token usage |
 | Split | **A page of its own.** Upload → parse → chunk, written to a local staging area with no index. Fast split (fixed tokens) or AI-assisted split (the model identifies semantic boundaries); optional QA-pair generation; optional MinerU parsing with a downloadable parse bundle; slice preview and ZIP download |
 | Ingest | **A page of its own.** Three independent switches: MinIO (original + chunk set), Milvus (vectors), Neo4j (graph). Bucket, Milvus database and workspace are configurable; the Milvus collection name is decided by LightRAG and shown read-only |
 | Knowledge Graph | Browse the entity/relation graph LightRAG extracted: entities ranked by degree, fuzzy search, click to expand a subgraph; a sigma/graphology force layout with zoom, drag, and entity/relation properties |
@@ -16,6 +16,7 @@ A single-user FastAPI web prototype: OpenAI-compatible model health checks and c
 | Conversion | MinerU batch conversion into a unified JSON (`schema: rag.document`) plus Markdown; ZIP download |
 | Token Usage | Per-model call counts and tokens, plus recent calls |
 | Settings | Five groups — chunking, AI chunking, QA pairs, MinerU, ingest defaults; each page's gear icon links to its group |
+| Storage | Edit the MinIO / Milvus endpoints at runtime, probe the connections, reset to the `.env` values; shows both buckets and the collection |
 
 ## Topology: every external component is remote
 
@@ -78,7 +79,7 @@ To talk to Milvus / MinIO directly instead, set `RAG_STORE_STORAGE_MODE=direct` 
 
 Open `http://127.0.0.1:8000` (host and port come from `HOST` / `PORT` in `.env`); the API docs are at `/docs`.
 
-Nothing depends on the current working directory: `web/`, `data/`, `logs/` and `.env` are resolved from the package location by `rag_workbench/paths.py`, so the app behaves the same when launched from anywhere or after the project directory is moved.
+Nothing depends on the current working directory: `webui/`, `data/`, `logs/` and `.env` are resolved from the package location by `rag_workbench/paths.py`, so the app behaves the same when launched from anywhere or after the project directory is moved.
 
 ### Two steps: split first, ingest later
 
@@ -176,10 +177,9 @@ rag_workbench/         the application package
 webui/                 React 19 + TypeScript frontend (has a build step)
   src/api/             the single request boundary: client.ts, endpoints.ts, types.ts
   src/components/      shell and shared components; split/, ingest/ are page-specific
-  src/pages/           overview, split, ingest, graph, chat, conversions, usage, settings
+  src/pages/           overview, split, ingest, graph, chat, conversions, usage, settings, storage
   src/styles/          design tokens and global rules
   dist/                build output, mounted at / by FastAPI
-web/                   legacy zero-build ES module UI, still served at /web and /legacy
 scripts/               operational notebooks
 tests/
 LightRAG/              upstream LightRAG source (git-ignored; imported from sys.path at runtime)
@@ -278,8 +278,8 @@ Note that LightRAG indexing costs far more than the native path: every chunk mak
 ## WebUI
 
 The frontend is **React 19 + TypeScript + Vite**, sourced in `webui/` and built to
-`webui/dist/`, which FastAPI mounts at `/`. The legacy zero-build ES-module UI
-still lives in `web/` and is served at `/web` and `/legacy`.
+`webui/dist/`, which FastAPI mounts at `/`. It is the only UI: there is no
+second, prebuilt frontend to fall back to.
 
 ```bash
 cd webui
@@ -289,7 +289,7 @@ npm run build        # emits dist/; FastAPI picks it up on the next start
 npm test             # vitest
 ```
 
-Without a build, `/` falls back to the legacy UI and the startup log says so.
+Without a build, `/` answers 503 with the build command in the detail.
 Unknown `/api/*` paths always stay 404 and are never answered with the HTML shell.
 
 **Conventions**: `src/api/client.ts` is the single fetch boundary (errors and
