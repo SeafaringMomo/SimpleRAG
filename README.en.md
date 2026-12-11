@@ -94,7 +94,7 @@ which stores receive the result.
 | Preview | Split | `GET /api/split/documents/{id}/chunks` | Paged slice text, page and heading |
 | Download slices | Split | `GET /api/split/documents/{id}/chunks.zip` | ZIP: three slice formats + manifest + original + parse bundle |
 | QA pairs | Split | `POST` / `GET /api/split/documents/{id}/qa`, `GET .../qa.zip` | `qa.jsonl` + `qa.csv` + `manifest.json` |
-| Parse bundle | Split | `GET /api/split/documents/{id}/parse.zip` | MinerU Markdown / content_list / images |
+| Parse bundle | Split | `GET /api/split/documents/{id}/parse.zip` | MinerU Markdown (`content_list.json` / images are not written yet — see [`docs/PIPELINE-DOCX.md`](docs/PIPELINE-DOCX.md)) |
 | Ingest | Ingest | `POST /api/ingest/jobs` (JSON) | Writes to the selected MinIO / Milvus / Neo4j targets |
 | Progress | Both | `GET /api/jobs`, `GET /api/jobs/{job_id}` | `jobs` / `job_items` / `job_steps` |
 
@@ -316,13 +316,20 @@ cd ../rag-store && RAG_STORE_MCP_ENABLED=true .venv/bin/python -m rag_store.gate
 .venv/bin/python app.py
 ```
 
-The gateway listens on `127.0.0.1:8765` by default, mounting `/mcp/vector` and `/mcp/object`, plus `/healthz`, `/metrics` and a `/v1` REST surface for stacks that do not speak MCP.
+The gateway listens on `127.0.0.1:8765` by default, mounting `/mcp/vector` and `/mcp/object`, plus `/healthz`, `/metrics` and a `/v1` REST surface for stacks that do not speak MCP. The workbench's port, token and inline-limit defaults must match the gateway's `.env`: rag-store currently runs on port 1578 with a non-default token, so without an explicit override every storage call fails at "MCP session could not be opened" — indistinguishable from the gateway being down.
 
 The workbench reads only the connection values from its own `.env` (`RAG_STORE_PUBLIC_URL` or `RAG_STORE_GATEWAY_HOST`/`RAG_STORE_GATEWAY_PORT`, `RAG_STORE_AUTH_MODE`, `RAG_STORE_DEV_TOKEN`, `RAG_STORE_MAX_INLINE_KB`), and **those must match the gateway's `.env`**. `RAG_STORE_STORAGE_MODE=gateway` (the default) routes storage through the gateway; `direct` falls back to the Milvus / MinIO SDKs.
 
 The application side lives in `rag_workbench/clients/`: `gateway.py` owns sessions, auth and error classification; `vector_store.py` / `object_store.py` expose the same verbs the direct path did. Vectors travel as base64 float32, and objects above the inline limit switch to a presigned upload/download automatically.
 
+Two boundaries are worth stating: the workbench talks to the gateway over **MCP only** (`/mcp/vector`, `/mcp/object`) and never calls `/v1`, while LightRAG's vectors and graph **bypass the gateway** entirely — it connects to `MILVUS_URI` / `NEO4J_URI` directly. Auth, validation, audit and metrics are documented in [`docs/GATEWAY-INTEGRATION.md`](docs/GATEWAY-INTEGRATION.md).
+
 The tool list, `/v1` routes, auth flow and error semantics live in that repository's `README.md` and `INTERFACE.md`.
+
+## Data-flow documents
+
+- [`docs/PIPELINE-DOCX.md`](docs/PIPELINE-DOCX.md) (Chinese): one docx end to end — parsing, chunking, QA pairs, embedding, Milvus writes, and LightRAG's entity/relation extraction into Neo4j.
+- [`docs/GATEWAY-INTEGRATION.md`](docs/GATEWAY-INTEGRATION.md) (Chinese): how the workbench talks to the gateway — auth and scopes, validation and isolation, data management, logging on both sides, and the known gaps.
 
 ## Development notes
 

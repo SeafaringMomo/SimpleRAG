@@ -90,7 +90,7 @@ cd ../rag-store && docker run --rm -p 127.0.0.1:8765:8765 rag-store
 | 预览 | 文档切分 | `GET /api/split/documents/{id}/chunks` | 分页查看切片正文、页码与章节 |
 | 下载切片 | 文档切分 | `GET /api/split/documents/{id}/chunks.zip` | ZIP：切片三种格式 + manifest + 原件 + 解析产物 |
 | 问答对 | 文档切分 | `POST` / `GET /api/split/documents/{id}/qa`、`GET .../qa.zip` | `qa.jsonl` + `qa.csv` + `manifest.json` |
-| 解析产物 | 文档切分 | `GET /api/split/documents/{id}/parse.zip` | MinerU 的 Markdown / content_list / 图片 |
+| 解析产物 | 文档切分 | `GET /api/split/documents/{id}/parse.zip` | MinerU 的 Markdown（`content_list.json` / 图片目前未写入，见 [`docs/PIPELINE-DOCX.md`](docs/PIPELINE-DOCX.md)） |
 | 入库 | 文档入库 | `POST /api/ingest/jobs`（JSON） | 按所选目标写入 MinIO / Milvus / Neo4j |
 | 进度 | 两页共用 | `GET /api/jobs`、`GET /api/jobs/{job_id}` | `jobs` / `job_items` / `job_steps` |
 
@@ -292,7 +292,9 @@ RAG_STORE_MCP_ENABLED=true .venv/bin/python -m rag_store.gateway.main
 ```
 
 网关默认 `127.0.0.1:8765`，提供 `/v1`、`/healthz`、`/metrics`；开启 MCP 后另有
-`/mcp/vector`、`/mcp/object`、`/mcp/graph`。
+`/mcp/vector`、`/mcp/object`、`/mcp/graph`。工作台的端口、token、内联上限默认值
+必须与网关的 `.env` 一致——当前 rag-store 的 `.env` 用的是 1578 端口和一个非默认
+token，不显式覆盖会在“MCP 会话打不开”处失败，表现与网关没启动相同。
 
 工作台只读 `.env` 里「存储网关」段的连接值（`RAG_STORE_PUBLIC_URL` 或
 `RAG_STORE_GATEWAY_HOST`/`RAG_STORE_GATEWAY_PORT`、`RAG_STORE_AUTH_MODE`、
@@ -304,7 +306,19 @@ RAG_STORE_MCP_ENABLED=true .venv/bin/python -m rag_store.gateway.main
 `vector_store.py` / `object_store.py` 提供与直连时等价的动词。向量以 base64
 float32 传输；对象超过内联上限时自动改为预签名直传/直取。
 
+注意两点边界：工作台对网关**只使用 MCP**（`/mcp/vector`、`/mcp/object`），
+`/v1` 仅供联调与工具使用；而 LightRAG 的向量与图谱**不经网关**，它直连
+`MILVUS_URI` / `NEO4J_URI`。鉴权、校验、审计与指标的完整说明见
+[`docs/GATEWAY-INTEGRATION.md`](docs/GATEWAY-INTEGRATION.md)。
+
 接口契约见 `rag-store` 仓库的 `README.md` 与 `docs/API.md`。
+
+## 数据链路文档
+
+- [`docs/PIPELINE-DOCX.md`](docs/PIPELINE-DOCX.md)：以 docx 为例，从解析、切片、
+  问答对、向量化、Milvus 写入，到 LightRAG 抽取实体关系并写入 Neo4j 的完整链路。
+- [`docs/GATEWAY-INTEGRATION.md`](docs/GATEWAY-INTEGRATION.md)：与存储网关的交互
+  方式、鉴权与 scope、数据校验与隔离、数据管理、两侧日志与已知缺口。
 
 ## 开发说明
 
