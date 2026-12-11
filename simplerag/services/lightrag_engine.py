@@ -23,6 +23,7 @@ from typing import Any, Coroutine
 
 from simplerag.config import settings
 from simplerag.paths import DATA_DIR
+from simplerag.services import lightrag_runtime
 from simplerag.services.lightrag_bridge import LightRAGModelBinding, build_binding
 
 logger = logging.getLogger(__name__)
@@ -71,6 +72,11 @@ class LightRAGEngine:
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._started = False
+        # Slices registered for pre-chunked inserts, keyed by text hash. The
+        # lock makes register → enqueue → process → unregister atomic, so two
+        # concurrent documents cannot see each other's slices.
+        self._prechunk_lock = threading.Lock()
+        self._prechunked: dict[str, list[dict]] = {}
 
     # ------------------------------------------------------------- lifecycle
     @property
@@ -85,10 +91,13 @@ class LightRAGEngine:
             if self._started:
                 return
             try:
+                lightrag_runtime.ensure_importable()
                 from lightrag import LightRAG
+            except lightrag_runtime.LightRAGRuntimeError as exc:  # pragma: no cover
+                raise LightRAGUnavailable(str(exc)) from exc
             except ImportError as exc:  # pragma: no cover - optional dependency
                 raise LightRAGUnavailable(
-                    "LightRAG is not installed; install the `lightrag` extra") from exc
+                    f"LightRAG could not be imported: {exc}") from exc
 
             self.working_dir.mkdir(parents=True, exist_ok=True)
             binding = self.binding
@@ -100,6 +109,9 @@ class LightRAGEngine:
                 # native engine's character limits from CHUNK_SIZE.
                 "chunk_token_size": int(settings.lightrag_chunk_token_size),
                 "chunk_overlap_token_size": int(settings.lightrag_chunk_overlap_token_size),
+                # `C` (used for pre-chunked documents) dispatches to this
+                # callable; everything else keeps LightRAG's own chunkers.
+                "chunking_func": self._dispatch_chunking,
             }
             if self.workspace:
                 kwargs["workspace"] = self.workspace
@@ -182,7 +194,8 @@ class LightRAGEngine:
 
     # ------------------------------------------------------------------ API
     def insert(self, content: str | list[str], *, ids: list[str] | None = None,
-               file_paths: list[str] | None = None, skip_kg: bool = False) -> Any:
+               file_paths: list[str] | None = None, skip_kg: bool = False,
+               prechunked: list[str] | None = None) -> Any:
         """Index text into the graph + vector stores.
 
         LightRAG splits the text with its own token chunker (configured by
@@ -194,7 +207,17 @@ class LightRAGEngine:
         extraction (LightRAG's `!` process option), so naive / mix retrieval
         still works while the graph stays untouched. It needs the explicit
         enqueue + process pair: `ainsert` does not take `process_options`.
+
+        `prechunked`, when given, is the exact slice list to index instead of
+        re-chunking: the request selects LightRAG's ``C`` strategy, whose
+        dispatch goes through `_dispatch_chunking`, and the slices are
+        registered for the duration of this call. Without it, LightRAG's
+        chunker would produce a second, different split of the same text, so
+        the download and the index would disagree.
         """
+        if prechunked:
+            return self._insert_prechunked(content, prechunked, ids=ids,
+                                           file_paths=file_paths, skip_kg=skip_kg)
         if not skip_kg:
             return self._run(self.rag.ainsert(content, ids=ids, file_paths=file_paths))
 
@@ -205,6 +228,52 @@ class LightRAGEngine:
                 content, ids=ids, file_paths=file_paths, process_options="F!")
             await rag.apipeline_process_enqueue_documents()
         return self._run(enqueue_and_process())
+
+    def _insert_prechunked(self, content: str | list[str], slices: list[str],
+                           *, ids: list[str] | None, file_paths: list[str] | None,
+                           skip_kg: bool) -> Any:
+        """Index caller-provided slices through LightRAG's ``C`` strategy.
+
+        The slices are keyed by a hash of the normalised text they belong to.
+        `_dispatch_chunking` returns them for that key and falls back to the
+        fixed token chunker for any other text, so a concurrent insert of a
+        different document cannot receive these slices.
+        """
+        from simplerag.services.chunking import lightrag_text
+        rag = self.rag
+        key = _slice_key(lightrag_text(_as_text(content)))
+        rows = [{"content": piece, "tokens": len(piece), "chunk_order_index": index}
+                for index, piece in enumerate(slices)]
+        with self._prechunk_lock:
+            self._prechunked[key] = rows
+            try:
+                options = "C!" if skip_kg else "C"
+
+                async def enqueue_and_process() -> None:
+                    await rag.apipeline_enqueue_documents(
+                        content, ids=ids, file_paths=file_paths,
+                        process_options=options)
+                    await rag.apipeline_process_enqueue_documents()
+                return self._run(enqueue_and_process())
+            finally:
+                self._prechunked.pop(key, None)
+
+    def _dispatch_chunking(self, tokenizer, content, split_by_character=None,
+                           split_by_character_only=False,
+                           chunk_overlap_token_size=None,
+                           chunk_token_size=None):
+        """LightRAG's legacy 6-arg chunker callback.
+
+        Registered slices win; anything else is chunked exactly as LightRAG
+        would have chunked it, so the callback is transparent to the engine.
+        """
+        rows = self._prechunked.get(_slice_key(content))
+        if rows is not None:
+            return [dict(row) for row in rows]
+        from lightrag.chunker import chunking_by_token_size
+        return chunking_by_token_size(
+            tokenizer, content, split_by_character, split_by_character_only,
+            chunk_overlap_token_size, chunk_token_size)
 
     def delete_document(self, doc_id: str) -> dict:
         """Remove one document, its chunks and its graph contributions."""
@@ -373,6 +442,19 @@ class LightRAGEngine:
 
 _engine: LightRAGEngine | None = None
 _engine_lock = threading.Lock()
+
+
+def _as_text(content: str | list[str]) -> str:
+    """The text a pre-chunked insert belongs to (the first document)."""
+    if isinstance(content, str):
+        return content
+    return content[0] if content else ""
+
+
+def _slice_key(text: str) -> str:
+    """Hash of the normalised text a slice list was cut from."""
+    import hashlib
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def get_engine() -> LightRAGEngine:

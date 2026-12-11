@@ -101,16 +101,13 @@ def test_lightrag_rejects_limits_lightrag_itself_rejects() -> None:
 
 
 def test_lightrag_without_the_package_fails_loudly(monkeypatch) -> None:
-    import builtins
-    real_import = builtins.__import__
+    from simplerag.services import lightrag_runtime
 
-    def fake_import(name, *args, **kwargs):
-        if name == "lightrag" or name.startswith("lightrag."):
-            raise ImportError("no lightrag")
-        return real_import(name, *args, **kwargs)
+    def refuse():
+        raise lightrag_runtime.LightRAGRuntimeError("no lightrag")
 
-    monkeypatch.setattr(builtins, "__import__", fake_import)
-    with pytest.raises(ValueError, match="not installed"):
+    monkeypatch.setattr(lightrag_runtime, "ensure_importable", refuse)
+    with pytest.raises(ValueError, match="LightRAG is not available"):
         chunking.require_lightrag_chunker()
 
 

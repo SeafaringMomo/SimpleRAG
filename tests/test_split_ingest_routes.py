@@ -1,0 +1,309 @@
+"""The new HTTP routes: split uploads, ingest planning, settings groups.
+
+These are contract tests with the services stubbed. They pin what the two-page
+UI relies on: an upload answers with a job id without blocking, the split
+endpoints read the staging area rather than a database, ingest refuses an empty
+target set, and a settings write is validated before it is stored.
+"""
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from simplerag.api.app import app
+from simplerag.api.routes import ingest as ingest_routes
+from simplerag.api.routes import settings as settings_routes
+from simplerag.api.routes import split as split_routes
+from simplerag.services import chunking, staging
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    """A client whose ledger is a temp database, never `data/usage.sqlite3`.
+
+    The routes write real job rows, so without this the test suite would leave
+    fabricated jobs in the developer's ledger and the running app would show a
+    document that was never uploaded.
+    """
+    from simplerag.core import usage_store
+    ledger = SimpleNamespace(database_path=str(tmp_path / "ledger.sqlite3"))
+    monkeypatch.setattr(usage_store, "settings", ledger)
+    usage_store.init_db()
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+@pytest.fixture()
+def staged_doc(tmp_path, monkeypatch):
+    """A staged chunk set under a temporary staging root."""
+    class FakeSettings:
+        staging_dir = str(tmp_path / "staging")
+        max_upload_mb = 10
+        upload_dir = str(tmp_path / "uploads")
+        qa_max_pairs_per_chunk = 10
+        conversion_workers = 1
+    import os
+    os.makedirs(FakeSettings.upload_dir, exist_ok=True)
+    monkeypatch.setattr(staging, "settings", FakeSettings)
+    monkeypatch.setattr(split_routes, "settings", FakeSettings)
+    chunks = [chunking.Chunk(index=0, content="第一片", page=0, section="一"),
+              chunking.Chunk(index=1, content="第二片", page=1)]
+    staging.save_chunkset(doc_id="d1", chunks=chunks, text="第一片\n第二片",
+                          manifest={"filename": "a.md", "chunker": "fixed"})
+    return "d1"
+
+
+# -------------------------------------------------------------------- split
+def test_a_chunk_set_is_paged_and_downloadable(client, staged_doc) -> None:
+    response = client.get(f"/api/split/documents/{staged_doc}/chunks?offset=0&limit=1")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 2
+    assert len(body["chunks"]) == 1
+    assert body["manifest"]["filename"] == "a.md"
+
+
+def test_the_slice_archive_has_a_filename(client, staged_doc) -> None:
+    response = client.get(f"/api/split/documents/{staged_doc}/chunks.zip")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
+    assert "a-chunks.zip" in response.headers["content-disposition"]
+
+
+def test_a_missing_chunk_set_is_404(client, staged_doc) -> None:
+    assert client.get("/api/split/documents/nope/chunks").status_code == 404
+
+
+def test_an_unknown_chunker_is_rejected_before_reading_the_file(client) -> None:
+    response = client.post("/api/split/jobs",
+                           files={"file": ("a.md", b"body", "text/markdown")},
+                           data={"chunker": "magic"})
+
+    assert response.status_code == 422
+
+
+def test_an_unsupported_extension_is_rejected(client) -> None:
+    response = client.post("/api/split/jobs",
+                           files={"file": ("a.exe", b"body", "application/octet-stream")},
+                           data={"chunker": "fixed"})
+
+    assert response.status_code == 415
+
+
+def test_the_token_floor_is_enforced_at_the_boundary(client) -> None:
+    response = client.post("/api/split/jobs",
+                           files={"file": ("a.md", b"body", "text/markdown")},
+                           data={"chunker": "fixed", "chunk_size": "32",
+                                 "chunk_overlap": "0"})
+
+    assert response.status_code == 422
+
+
+def test_an_upload_answers_immediately_with_a_job(client, monkeypatch) -> None:
+    submitted: list[tuple] = []
+    monkeypatch.setattr(split_routes.split_pool, "submit",
+                        lambda fn: submitted.append(fn))
+
+    response = client.post("/api/split/jobs",
+                           files={"file": ("a.md", b"body", "text/markdown")},
+                           data={"chunker": "fixed", "chunk_size": "120",
+                                 "chunk_overlap": "10"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "queued"
+    assert body["job_id"] and body["document_id"]
+    assert len(submitted) == 1
+    # The job is visible immediately, before the pool body runs.
+    job = client.get(f"/api/jobs/{body['job_id']}").json()
+    assert job["kind"] == "split"
+    assert job["items"][0]["filename"] == "a.md"
+
+
+def test_qa_pairs_are_validated_against_the_ceiling(client) -> None:
+    response = client.post("/api/split/jobs",
+                           files={"file": ("a.md", b"body", "text/markdown")},
+                           data={"chunker": "fixed", "chunk_size": "120",
+                                 "chunk_overlap": "10", "qa_pairs": "99"})
+
+    assert response.status_code == 422
+
+
+def test_a_staged_document_can_be_deleted(client, staged_doc) -> None:
+    response = client.delete(f"/api/split/documents/{staged_doc}")
+
+    assert response.status_code == 200
+    assert not staging.document_dir(staged_doc).exists()
+
+
+# ------------------------------------------------------------------- ingest
+def test_the_pick_list_comes_from_staged_rows_not_the_job_history(
+        client, staged_doc, monkeypatch) -> None:
+    """The staged files are the source of truth, so a trimmed job list still shows them."""
+    rows = [{"id": staged_doc, "name": "a.md", "status": "chunked", "chunks": 2,
+             "chunker": "fixed", "parse_engine": "local", "qa_pairs": 0,
+             "created_at": "2026-01-01T00:00:00+00:00"},
+            {"id": "gone", "name": "b.md", "status": "chunked", "chunks": 1,
+             "chunker": "fixed", "parse_engine": "local", "qa_pairs": 0,
+             "created_at": "2026-01-01T00:00:00+00:00"}]
+    monkeypatch.setattr(ingest_routes, "connection", _row_context_many(rows))
+
+    body = client.get("/api/ingest/documents").json()
+
+    # The row without files on disk is dropped, so the page never offers an
+    # uningestable document.
+    assert body["total"] == 1
+    assert body["documents"][0]["id"] == staged_doc
+    assert body["documents"][0]["staged"] is True
+def test_ingest_refuses_an_empty_target_set(client, staged_doc) -> None:
+    response = client.post("/api/ingest/jobs", json={
+        "doc_ids": [staged_doc],
+        "targets": {"minio": {"enabled": False}, "milvus": {"enabled": False},
+                    "neo4j": {"enabled": False}}})
+
+    assert response.status_code == 422
+    assert "至少选择一个" in response.json()["detail"]
+
+
+def test_ingest_refuses_a_document_without_a_chunk_set(client) -> None:
+    response = client.post("/api/ingest/jobs", json={
+        "doc_ids": ["missing"],
+        "targets": {"milvus": {"enabled": True}}})
+
+    assert response.status_code in {404, 409}
+
+
+def test_ingest_answers_with_the_resolved_profile(client, staged_doc,
+                                                  monkeypatch) -> None:
+    submitted: list[tuple] = []
+    monkeypatch.setattr(ingest_routes, "run_ingest_job",
+                        lambda *args: submitted.append(args))
+    monkeypatch.setattr(ingest_routes, "connection", _row_context(
+        {"id": staged_doc, "name": "a.md", "status": "chunked"}))
+    # `add_job_item` writes to the real ledger; stub it out.
+    monkeypatch.setattr(ingest_routes, "create_job", lambda *a, **k: None)
+    monkeypatch.setattr(ingest_routes, "add_job_item", lambda *a, **k: None)
+    monkeypatch.setattr(ingest_routes, "update_job", lambda *a, **k: None)
+
+    response = client.post("/api/ingest/jobs", json={
+        "doc_ids": [staged_doc],
+        "targets": {"milvus": {"enabled": True}, "neo4j": {"enabled": False}}})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["profile"] == "vectors"
+    assert body["retrievable"] is True
+    assert submitted and submitted[0][0].endswith("")
+
+
+def test_the_target_report_names_the_resolved_collection(client, monkeypatch) -> None:
+    monkeypatch.setattr(ingest_routes, "_milvus_client", lambda: None)
+    from simplerag.services import engines
+    monkeypatch.setattr(engines, "lightrag_workspace", lambda: "ws")
+    monkeypatch.setattr(engines, "lightrag_collection", lambda *a, **k: "ws_chunks")
+
+    body = client.get("/api/ingest/targets").json()
+
+    assert body["milvus"]["workspace"] == "ws"
+    assert body["milvus"]["collection"].startswith("ws_chunks")
+    assert "profiles" in body
+
+
+# ----------------------------------------------------------------- settings
+def test_settings_groups_are_listed_with_resolved_values(client, monkeypatch) -> None:
+    monkeypatch.setattr(settings_routes, "get_setting",
+                        lambda key, default: default)
+
+    body = client.get("/api/settings/groups").json()
+
+    assert set(body) == {"chunking", "ai-chunking", "qa", "mineru", "ingest"}
+    assert "chunk_token_size" in body["chunking"]
+
+
+def test_a_settings_write_is_stored_and_returned(client, monkeypatch) -> None:
+    stored: dict[str, str] = {}
+    monkeypatch.setattr(settings_routes, "set_settings", lambda values: stored.update(values))
+    monkeypatch.setattr(settings_routes, "get_setting",
+                        lambda key, default: stored.get(key, default))
+
+    response = client.put("/api/settings/chunking",
+                          json={"values": {"chunk_token_size": 900}})
+
+    assert response.status_code == 200
+    assert response.json()["values"]["chunk_token_size"] == 900
+    assert stored["chunking.token_size"] == "900"
+
+
+def test_an_unknown_setting_is_rejected(client) -> None:
+    response = client.put("/api/settings/chunking",
+                          json={"values": {"nope": 1}})
+
+    assert response.status_code == 422
+
+
+def test_an_out_of_range_value_is_rejected_before_storage(client, monkeypatch) -> None:
+    stored: dict[str, str] = {}
+    monkeypatch.setattr(settings_routes, "set_settings",
+                        lambda values: stored.update(values))
+
+    response = client.put("/api/settings/chunking",
+                          json={"values": {"chunk_token_size": 10}})
+
+    assert response.status_code == 422
+    assert stored == {}
+
+
+def test_an_unknown_group_is_404(client) -> None:
+    assert client.get("/api/settings/nope").status_code == 404
+
+
+def test_a_group_can_be_reset_to_its_defaults(client, monkeypatch) -> None:
+    deleted: list[list[str]] = []
+    monkeypatch.setattr(settings_routes, "delete_settings",
+                        lambda keys: deleted.append(list(keys)))
+    monkeypatch.setattr(settings_routes, "get_setting",
+                        lambda key, default: default)
+
+    response = client.delete("/api/settings/qa")
+
+    assert response.status_code == 200
+    assert deleted and "qa.pairs_per_chunk" in deleted[0]
+
+
+# ------------------------------------------------------------------- helpers
+def _row_context(row):
+    class Context:
+        def __call__(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params=()):
+            return SimpleNamespace(fetchone=lambda: row, fetchall=lambda: [])
+    return Context()
+
+
+def _row_context_many(rows):
+    """A `connection()` stand-in that answers every query with `rows`."""
+    import contextlib
+
+    class Context:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params=()):
+            return SimpleNamespace(fetchone=lambda: rows[0] if rows else None,
+                                   fetchall=lambda: list(rows))
+    return lambda: contextlib.nullcontext(Context())

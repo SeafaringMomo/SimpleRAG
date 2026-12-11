@@ -74,6 +74,7 @@ def recover_stale_conversions() -> None:
 def startup() -> None:
     init_db()
     os.makedirs(settings.upload_dir, exist_ok=True)
+    os.makedirs(settings.staging_dir, exist_ok=True)
     recover_stale_conversions()
 
 
@@ -81,6 +82,8 @@ def shutdown() -> None:
     conversion_pool.shutdown(wait=False, cancel_futures=True)
     # LightRAG holds storage connections on its own loop thread; close them so a
     # reload does not leave file locks or gRPC channels behind.
+    from simplerag.services import ingest
+    ingest.shutdown_pool()
     lightrag_engine.shutdown_engine()
     # The MCP clients keep one long-lived session per service on their own loops.
     from simplerag.clients import gateway

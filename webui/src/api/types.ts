@@ -1,0 +1,203 @@
+/** DTOs mirroring the FastAPI models. Field names stay snake_case. */
+
+export type Chunker = 'fixed' | 'ai'
+
+export interface Chunk {
+  index: number
+  content: string
+  tokens: number | null
+  page: number | null
+  section: string | null
+  start?: number
+  end?: number
+}
+
+export interface ChunkSet {
+  manifest: Record<string, unknown> & {
+    filename?: string
+    chunker?: string
+    chunk_unit?: string
+    chunk_size?: number
+    chunk_overlap?: number
+    chunk_count?: number
+    chars?: number
+    parse_engine?: string
+    llm_calls?: number
+    dropped_anchors?: number
+    fallback?: string | null
+  }
+  total: number
+  offset: number
+  limit: number
+  chunks: Chunk[]
+}
+
+export interface QAPair {
+  id: string
+  doc_id: string
+  filename: string
+  chunk_index: number
+  page: number | null
+  section: string | null
+  question: string
+  answer: string
+  model: string
+  created_at: string
+}
+
+export interface QAPairs {
+  total: number
+  offset: number
+  limit: number
+  pairs: QAPair[]
+}
+
+export type JobKind = 'split' | 'ingest' | 'qa'
+export type JobStatus = 'queued' | 'running' | 'completed' | 'partial' | 'failed'
+export type StepStatus = 'processing' | 'completed' | 'skipped' | 'failed'
+
+export interface JobItem {
+  id: string
+  job_id: string
+  doc_id: string
+  filename: string
+  status: JobStatus
+  message: string
+  progress_done: number
+  progress_total: number
+  error: string | null
+}
+
+export interface JobStep {
+  id: number
+  job_id: string
+  doc_id: string
+  key: string
+  status: StepStatus
+  message: string
+  updated_at: string
+}
+
+export interface Job {
+  id: string
+  kind: JobKind
+  status: JobStatus
+  params: Record<string, unknown>
+  result: Record<string, unknown>
+  message: string
+  error: string | null
+  created_at: string
+  updated_at: string
+  items: JobItem[]
+  steps?: JobStep[]
+}
+
+export interface TargetAvailability {
+  available: boolean
+  error?: string
+  bucket?: string
+  databases?: string[]
+  database?: string
+  workspace?: string
+  collection?: string
+}
+
+export interface IngestTargetsReport {
+  minio: TargetAvailability
+  milvus: TargetAvailability
+  neo4j: TargetAvailability
+  profiles: Record<string, { skip_kg: boolean; retrievable: boolean }>
+}
+
+export interface IngestTargetSettings {
+  enabled: boolean
+  bucket?: string | null
+  database?: string | null
+  workspace?: string | null
+}
+
+export interface IngestRequest {
+  doc_ids: string[]
+  targets: {
+    minio: IngestTargetSettings
+    milvus: IngestTargetSettings
+    neo4j: IngestTargetSettings
+  }
+}
+
+export interface IngestJobResponse {
+  job_id: string
+  status: JobStatus
+  profile: string
+  retrievable: boolean
+  warnings: string[]
+  documents: number
+}
+
+export interface StagingUsage {
+  path: string
+  documents: number
+  bytes: number
+}
+
+export interface SettingsGroups {
+  'chunking': Record<string, number>
+  'ai-chunking': Record<string, number | string | boolean>
+  'qa': Record<string, number | string>
+  'mineru': Record<string, number | string | boolean>
+  'ingest': Record<string, string>
+}
+
+export type SettingsGroup = keyof SettingsGroups
+
+export interface EstimateResponse {
+  chunk_estimate: number
+  llm_calls: number
+  chunking_calls: number
+  qa_calls: number
+}
+
+export interface DocumentRow {
+  id: string
+  name: string
+  status: string
+  chunks: number
+  chunk_size: number
+  chunk_overlap: number
+  chunker?: string
+  parse_engine?: string
+  qa_pairs?: number
+  engine?: string
+  ingest_profile?: string
+  created_at: string
+  error?: string | null
+  bucket?: string
+  collection_name?: string
+}
+
+export interface EngineInfo {
+  name: string
+  label: string
+  chunk_unit: string
+  chunk_size: number
+  chunk_overlap: number
+  chunker: string
+  minio_bucket: string
+  milvus_collection: string
+  graph: string | null
+}
+
+export interface AppConfig {
+  chat_model: string
+  embedding_model: string
+  collection_name: string
+  default_engine: string
+  engines: EngineInfo[]
+  models: { name: string; category: string; api_style: string }[]
+  version: string
+  upload_max_mb: number
+  mineru_configured: boolean
+  mineru_extensions: string[]
+  mineru_async: boolean
+  conversion_workers: number
+}

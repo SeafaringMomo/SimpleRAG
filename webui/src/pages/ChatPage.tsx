@@ -1,0 +1,175 @@
+import { useState } from 'react'
+import { useMutation } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
+import { Loader2, Send } from 'lucide-react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import rehypeSanitize from 'rehype-sanitize'
+import { post } from '../api/client'
+import { Card, Empty } from '../components/ui'
+
+interface Source {
+  text?: string
+  source?: string
+  chunk_id?: string
+  score?: number
+  file_path?: string
+}
+
+interface Turn {
+  role: 'user' | 'assistant'
+  content: string
+  sources?: Source[]
+  model?: string
+}
+
+interface ChatResponse {
+  answer: string
+  model: string
+  sources?: Source[]
+  entities?: { name?: string; entity?: string; description?: string }[]
+}
+
+const MODES = [
+  { value: 'mix', label: '综合（图谱 + 向量）' },
+  { value: 'local', label: '局部实体' },
+  { value: 'global', label: '全局主题' },
+  { value: 'hybrid', label: '混合' },
+  { value: 'naive', label: '仅向量' },
+] as const
+
+/** Ask the indexed LightRAG store. Answers render as sanitised Markdown. */
+export default function ChatPage() {
+  const [message, setMessage] = useState('')
+  const [mode, setMode] = useState<(typeof MODES)[number]['value']>('mix')
+  const [topK, setTopK] = useState(5)
+  const [turns, setTurns] = useState<Turn[]>([])
+
+  const ask = useMutation({
+    mutationFn: (question: string) => post<ChatResponse>('/api/chat', {
+      message: question,
+      use_rag: true,
+      engine: 'lightrag',
+      lightrag_mode: mode,
+      top_k: topK,
+      conversation_history: turns.slice(-10).map(turn => ({
+        role: turn.role, content: turn.content,
+      })),
+    }),
+    onSuccess: result => {
+      setTurns(current => [...current, {
+        role: 'assistant', content: result.answer, sources: result.sources,
+        model: result.model,
+      }])
+    },
+    onError: error => {
+      setTurns(current => [...current, {
+        role: 'assistant', content: `请求失败：${(error as Error).message}`,
+      }])
+    },
+  })
+
+  function submit() {
+    const question = message.trim()
+    if (!question || ask.isPending) return
+    setTurns(current => [...current, { role: 'user', content: question }])
+    setMessage('')
+    ask.mutate(question)
+  }
+
+  return (
+    <>
+      <header className="page-head">
+        <div>
+          <h1>知识问答</h1>
+          <p>向已入库的知识库提问；回答中的模型输出按安全 Markdown 渲染。</p>
+        </div>
+      </header>
+
+      <Card
+        title="对话"
+        actions={
+          <>
+            <select className="select" style={{ width: 190 }} value={mode}
+                    onChange={event => setMode(event.target.value as typeof mode)}>
+              {MODES.map(option => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+            <label className="field" style={{ width: 90 }}>
+              <span className="field__label">Top K</span>
+              <input className="input" type="number" min={1} max={30} value={topK}
+                     onChange={event => setTopK(Number(event.target.value))} />
+            </label>
+            <button className="btn" disabled={turns.length === 0}
+                    onClick={() => setTurns([])}>清空</button>
+          </>
+        }
+      >
+        {turns.length === 0 ? (
+          <Empty>
+            还没有提问。请先在 <Link to="/ingest">文档入库</Link> 页建立索引。
+          </Empty>
+        ) : (
+          <div className="stack">
+            {turns.map((turn, index) => (
+              <article className="chunk" key={index}>
+                <div className="chunk__head">
+                  <span>{turn.role === 'user' ? '你' : `助手${turn.model ? ` · ${turn.model}` : ''}`}</span>
+                </div>
+                {turn.role === 'user' ? (
+                  <div className="chunk__body">{turn.content}</div>
+                ) : (
+                  <div className="markdown chunk__body">
+                    {/* react-markdown escapes raw HTML itself; rehype-sanitize
+                        is the second gate, so model text is never injected. */}
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}
+                                   rehypePlugins={[rehypeSanitize]}>
+                      {turn.content}
+                    </ReactMarkdown>
+                  </div>
+                )}
+                {turn.sources && turn.sources.length > 0 && (
+                  <details style={{ marginTop: 8 }}>
+                    <summary className="small muted">引用来源（{turn.sources.length}）</summary>
+                    <ol className="small">
+                      {turn.sources.map((source, sourceIndex) => (
+                        <li key={sourceIndex} style={{ marginBottom: 6 }}>
+                          <span className="muted">
+                            {source.file_path || source.source || source.chunk_id || '—'}
+                            {source.score != null ? ` · ${source.score.toFixed(3)}` : ''}
+                          </span>
+                          {source.text && <div>{source.text.slice(0, 400)}</div>}
+                        </li>
+                      ))}
+                    </ol>
+                  </details>
+                )}
+              </article>
+            ))}
+            {ask.isPending && (
+              <div className="row muted"><Loader2 size={15} className="spin" /> 思考中…</div>
+            )}
+          </div>
+        )}
+
+        <div className="divider" />
+        <div className="row" style={{ alignItems: 'flex-end' }}>
+          <textarea className="textarea" style={{ minHeight: 70 }} value={message}
+                    placeholder="输入问题，Ctrl+Enter 发送"
+                    onChange={event => setMessage(event.target.value)}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                        event.preventDefault()
+                        submit()
+                      }
+                    }} />
+          <button className="btn btn--primary" disabled={!message.trim() || ask.isPending}
+                  onClick={submit}>
+            <Send size={15} /> 发送
+          </button>
+        </div>
+      </Card>
+    </>
+  )
+}

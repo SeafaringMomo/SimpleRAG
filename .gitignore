@@ -14,6 +14,9 @@ venv/
 # Build output
 build/
 dist/
+node_modules/
+webui/node_modules/
+*.tsbuildinfo
 
 # Local runtime data (SQLite ledger, uploaded temp files, logs)
 data/

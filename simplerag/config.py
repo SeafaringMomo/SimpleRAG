@@ -145,6 +145,27 @@ class Settings:
     # How many conversions run at once. MinerU's own worker pool is small
     # (max_concurrent_requests), so more local parallelism only queues upstream.
     conversion_workers: int = int(os.getenv("CONVERSION_WORKERS", "2"))
+    # ---------------------------------------------------------- split / staging
+    # Chunk sets are written to a local staging area first. Splitting therefore
+    # needs no database and no MCP gateway, and indexing later only reads it.
+    staging_dir: str = _path("STAGING_DIR", str(DATA_DIR / "staging"))
+    # AI chunking: the model sees a window of text and returns boundary anchors
+    # (never rewrite the body). `window_chars` is context size, not a slice
+    # size; the limits below are enforced on the produced slices.
+    ai_chunk_model: str = os.getenv("AI_CHUNK_MODEL", "")
+    ai_chunk_window_chars: int = int(os.getenv("AI_CHUNK_WINDOW_CHARS", "3000"))
+    ai_chunk_max_chars: int = int(os.getenv("AI_CHUNK_MAX_CHARS", "1500"))
+    ai_chunk_min_chars: int = int(os.getenv("AI_CHUNK_MIN_CHARS", "200"))
+    ai_chunk_workers: int = int(os.getenv("AI_CHUNK_WORKERS", "3"))
+    ai_chunk_fallback_fixed: bool = _bool("AI_CHUNK_FALLBACK_FIXED", True)
+    # ---------------------------------------------------------------- QA pairs
+    qa_model: str = os.getenv("QA_MODEL", "")
+    qa_pairs_per_chunk: int = int(os.getenv("QA_PAIRS_PER_CHUNK", "3"))
+    qa_max_pairs_per_chunk: int = int(os.getenv("QA_MAX_PAIRS_PER_CHUNK", "10"))
+    qa_workers: int = int(os.getenv("QA_WORKERS", "3"))
+    # How many distinct LightRAG instances (storage profiles × databases ×
+    # workspaces) may stay open; each owns a loop thread and its connections.
+    lightrag_engine_pool_size: int = int(os.getenv("LIGHTRAG_ENGINE_POOL_SIZE", "6"))
 
     @property
     def models(self) -> list[ModelConfig]:

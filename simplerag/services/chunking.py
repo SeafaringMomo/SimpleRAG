@@ -22,6 +22,7 @@ from dataclasses import dataclass
 
 from simplerag.config import settings
 from simplerag.parsing.document_parser import chunk_provenance, document_text
+from simplerag.services import lightrag_runtime
 from simplerag.services.embedding import split_text
 
 logger = logging.getLogger(__name__)
@@ -44,11 +45,21 @@ class Chunk:
     tokens: int | None = None
     page: int | None = None
     section: str | None = None
+    # Character offsets into the document text. The fixed chunker may leave
+    # them unset; semantic chunking always fills them, because its boundaries
+    # are character positions and the slice body is cut from the original.
+    start: int | None = None
+    end: int | None = None
 
     def as_dict(self) -> dict:
-        return {"index": self.index, "content": self.content,
+        item = {"index": self.index, "content": self.content,
                 "tokens": self.tokens, "page": self.page,
                 "section": self.section}
+        if self.start is not None:
+            item["start"] = self.start
+        if self.end is not None:
+            item["end"] = self.end
+        return item
 
 
 def chunk_unit(engine: str) -> str:
@@ -64,6 +75,7 @@ def lightrag_tokenizer():
     """
     global _tokenizer
     if _tokenizer is None:
+        lightrag_runtime.ensure_importable()
         from lightrag.utils import TiktokenTokenizer
         _tokenizer = TiktokenTokenizer()
     return _tokenizer
@@ -76,6 +88,7 @@ def lightrag_text(text: str) -> str:
     its chunker runs; chunking a differently-normalised string would shift or
     merge slices, so the download would stop matching the index.
     """
+    lightrag_runtime.ensure_importable()
     try:
         from lightrag.utils import strip_control_characters
     except ImportError:
@@ -84,13 +97,13 @@ def lightrag_text(text: str) -> str:
 
 
 def require_lightrag_chunker() -> None:
-    """Fail early when the token chunker is needed but its package is absent."""
+    """Fail early when the token chunker is needed but LightRAG is absent."""
     try:
-        import lightrag  # noqa: F401
-    except ImportError as exc:
+        lightrag_runtime.ensure_importable()
+    except lightrag_runtime.LightRAGRuntimeError as exc:
         raise ValueError(
-            "LightRAG is not installed; install the `lightrag` extra or chunk "
-            "this document with the SimpleRAG engine") from exc
+            "LightRAG is not available; clone its checkout under the project "
+            "root or install the `lightrag-hku` package") from exc
 
 
 def split_lightrag(text: str, chunk_size: int | None = None,
@@ -109,6 +122,7 @@ def split_lightrag(text: str, chunk_size: int | None = None,
             f"chunk_size must be between {MIN_LIGHTRAG_CHUNK_TOKENS} and 20000 tokens")
     if overlap < 0 or overlap >= size:
         raise ValueError("chunk_overlap must be non-negative and smaller than chunk_size")
+    lightrag_runtime.ensure_importable()
     from lightrag.chunker.token_size import chunking_by_fixed_token
     return chunking_by_fixed_token(
         lightrag_tokenizer(), lightrag_text(text), size,
@@ -116,12 +130,32 @@ def split_lightrag(text: str, chunk_size: int | None = None,
 
 
 def chunk_document(engine: str, document: dict, chunk_size: int | None = None,
-                   chunk_overlap: int | None = None) -> list[Chunk]:
-    """Split `document` with `engine`'s chunker; empty when it has no text."""
+                   chunk_overlap: int | None = None, *,
+                   method: str = "fixed", ai_options: dict | None = None,
+                   progress=None) -> list[Chunk]:
+    """Split `document`; empty when it has no text.
+
+    `method` selects the splitter:
+
+    * ``fixed`` — the engine's own window chunker (LightRAG's token chunker, or
+      the workbench character chunker for historical `native` calls);
+    * ``ai``    — boundary anchors proposed by an LLM, slices cut from the
+      original text (see `simplerag.services.ai_chunking`).
+
+    `ai` always measures in characters, so it only applies to the LightRAG
+    engine path in practice; the parameter is still validated against `engine`
+    so a caller cannot silently get a different unit.
+    """
     unit_engine = (engine or "").strip().lower()
     text = document_text(document)
     if not text.strip():
         return []
+
+    if (method or "fixed").strip().lower() == "ai":
+        from simplerag.services import ai_chunking
+        return ai_chunking.chunk_semantic(
+            document, text=text, options=ai_options, progress=progress,
+            fallback_engine=unit_engine)
 
     if unit_engine == ENGINE_LIGHTRAG:
         raw = split_lightrag(text, chunk_size, chunk_overlap)

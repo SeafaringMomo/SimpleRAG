@@ -17,7 +17,7 @@ from typing import Callable
 
 from simplerag.config import settings
 from simplerag.parsing.document_parser import document_text
-from simplerag.services import lightrag_engine
+from simplerag.services import lightrag_engine, lightrag_runtime
 
 logger = logging.getLogger(__name__)
 
@@ -27,17 +27,19 @@ class LightRAGIngestError(RuntimeError):
 
 
 def require_lightrag() -> None:
-    """Fail early when the engine was chosen but its optional extra is absent."""
+    """Fail early when the engine was chosen but LightRAG cannot be imported."""
     if not is_lightrag_available():
         raise LightRAGIngestError(
-            "LightRAG is not installed; install the `lightrag` extra or index "
-            "this document with the SimpleRAG engine")
+            "LightRAG is not available; clone its checkout under the project "
+            "root or install the `lightrag-hku` package")
 
 
 def index_document_lightrag(doc_id: str, filename: str, document: dict,
                             *, chunk_token_size: int | None = None,
                             chunk_overlap_token_size: int | None = None,
                             skip_kg: bool = False,
+                            engine=None,
+                            prechunked: list[str] | None = None,
                             progress: Callable[[str, str], None] | None = None) -> dict:
     """Index one unified document into LightRAG.
 
@@ -47,6 +49,11 @@ def index_document_lightrag(doc_id: str, filename: str, document: dict,
     workbench's character chunker. `progress(step, message)` is forwarded to the
     ingest task runner so the UI shows the same six-stage progress as the
     native path.
+
+    `engine` lets a caller pass a pooled engine (the ingest page does, so the
+    document lands in the databases it selected). `prechunked` indexes the
+    caller's slices instead of re-splitting, so an AI-split document keeps the
+    exact slices that were downloaded.
     """
     text = document_text(document).strip()
     if not text:
@@ -57,7 +64,7 @@ def index_document_lightrag(doc_id: str, filename: str, document: dict,
             progress(step, message)
         logger.info("LightRAG ingest doc_id=%s step=%s %s", doc_id, step, message)
 
-    engine = lightrag_engine.get_engine()
+    engine = engine or lightrag_engine.get_engine()
     token_size = int(chunk_token_size or settings.lightrag_chunk_token_size)
     overlap = int(chunk_overlap_token_size
                   if chunk_overlap_token_size is not None
@@ -69,7 +76,7 @@ def index_document_lightrag(doc_id: str, filename: str, document: dict,
             report("lightrag", f"正在通过 LightRAG 抽取实体与关系（{len(text)} 字符）")
         with engine.chunk_limits(token_size, overlap):
             engine.insert(text, ids=[doc_id], file_paths=[filename],
-                          skip_kg=skip_kg)
+                          skip_kg=skip_kg, prechunked=prechunked)
     except lightrag_engine.LightRAGUnavailable as exc:
         raise LightRAGIngestError(str(exc)) from exc
     except Exception as exc:
@@ -97,9 +104,9 @@ def index_document_lightrag(doc_id: str, filename: str, document: dict,
     }
 
 
-def delete_document(doc_id: str) -> dict:
+def delete_document(doc_id: str, *, engine=None) -> dict:
     """Remove a document's chunks and graph contributions from LightRAG."""
-    engine = lightrag_engine.get_engine()
+    engine = engine or lightrag_engine.get_engine()
     try:
         return engine.delete_document(doc_id)
     except lightrag_engine.LightRAGUnavailable:
@@ -109,12 +116,8 @@ def delete_document(doc_id: str) -> dict:
 
 
 def is_lightrag_available() -> bool:
-    """Whether the LightRAG package can be imported (it is an optional extra)."""
-    try:
-        import lightrag  # noqa: F401
-        return True
-    except ImportError:
-        return False
+    """Whether LightRAG can be imported (installed package or checkout)."""
+    return lightrag_runtime.is_available()
 
 
 def engine_settings() -> dict:

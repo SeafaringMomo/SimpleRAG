@@ -188,7 +188,7 @@ def test_a_lightrag_failure_marks_the_document_failed(native_stubs, monkeypatch,
 
 def test_choosing_lightrag_without_the_package_fails_loudly(monkeypatch) -> None:
     monkeypatch.setattr(lightrag_ingest, "is_lightrag_available", lambda: False)
-    with pytest.raises(lightrag_ingest.LightRAGIngestError, match="not installed"):
+    with pytest.raises(lightrag_ingest.LightRAGIngestError, match="LightRAG is not available"):
         lightrag_ingest.require_lightrag()
 
 

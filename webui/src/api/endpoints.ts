@@ -1,0 +1,124 @@
+/** One function per endpoint; components never build URLs themselves. */
+import { del, download, get, post, postForm, put } from './client'
+import type {
+  AppConfig, ChunkSet, Chunker, DocumentRow, EstimateResponse,
+  IngestJobResponse, IngestRequest, IngestTargetsReport, Job, QAPairs,
+  SettingsGroup, SettingsGroups, StagingUsage,
+} from './types'
+
+// ------------------------------------------------------------------- config
+export const fetchConfig = () => get<AppConfig>('/api/config')
+export const fetchDocuments = () => get<DocumentRow[]>('/api/documents')
+export const fetchStaging = () => get<StagingUsage>('/api/split/staging')
+
+// -------------------------------------------------------------------- split
+export interface SplitForm {
+  file: File
+  chunker: Chunker
+  chunkSize?: number | null
+  chunkOverlap?: number | null
+  aiOptions?: {
+    model?: string
+    window_chars?: number | null
+    max_chars?: number | null
+    min_chars?: number | null
+  }
+  useMineru: boolean
+  qaPairs: number
+  qaModel?: string
+}
+
+export function createSplitJob(form: SplitForm): Promise<{
+  job_id: string
+  document_id: string
+  filename: string
+  status: string
+  chunker: string
+}> {
+  const data = new FormData()
+  data.append('file', form.file)
+  data.append('chunker', form.chunker)
+  if (form.chunkSize != null) data.append('chunk_size', String(form.chunkSize))
+  if (form.chunkOverlap != null) data.append('chunk_overlap', String(form.chunkOverlap))
+  if (form.aiOptions?.model) data.append('ai_model', form.aiOptions.model)
+  if (form.aiOptions?.window_chars != null) {
+    data.append('ai_window_chars', String(form.aiOptions.window_chars))
+  }
+  if (form.aiOptions?.max_chars != null) {
+    data.append('ai_max_chars', String(form.aiOptions.max_chars))
+  }
+  if (form.aiOptions?.min_chars != null) {
+    data.append('ai_min_chars', String(form.aiOptions.min_chars))
+  }
+  data.append('use_mineru', form.useMineru ? 'true' : 'false')
+  data.append('qa_pairs', String(form.qaPairs))
+  if (form.qaModel) data.append('qa_model', form.qaModel)
+  return postForm('/api/split/jobs', data)
+}
+
+export const fetchChunks = (docId: string, offset = 0, limit = 100) =>
+  get<ChunkSet>(`/api/split/documents/${docId}/chunks?offset=${offset}&limit=${limit}`)
+
+export const downloadChunks = (docId: string) =>
+  download(`/api/split/documents/${docId}/chunks.zip`, `${docId}-chunks.zip`)
+
+export const downloadParse = (docId: string) =>
+  download(`/api/split/documents/${docId}/parse.zip`, `${docId}-parse.zip`)
+
+export const deleteStagedDocument = (docId: string) =>
+  del<{ success: boolean }>(`/api/split/documents/${docId}`)
+
+export const regenerateQa = (docId: string, pairsPerChunk?: number, model?: string) =>
+  post<{ job_id: string }>(`/api/split/documents/${docId}/qa`,
+    { pairs_per_chunk: pairsPerChunk ?? null, model: model ?? null })
+
+export const fetchQaPairs = (docId: string, offset = 0, limit = 100) =>
+  get<QAPairs>(`/api/split/documents/${docId}/qa?offset=${offset}&limit=${limit}`)
+
+export const downloadQa = (docId: string) =>
+  download(`/api/split/documents/${docId}/qa.zip`, `${docId}-qa.zip`)
+
+export const estimateSplit = (body: {
+  text: string
+  chunker: Chunker
+  chunk_size?: number | null
+  chunk_overlap?: number | null
+  ai_options?: Record<string, unknown>
+  qa_pairs?: number
+}) => post<EstimateResponse>('/api/split/estimate', body)
+
+// -------------------------------------------------------------------- jobs
+export const fetchJobs = (kind?: string, limit = 30) =>
+  get<Job[]>(`/api/jobs?${kind ? `kind=${kind}&` : ''}limit=${limit}`)
+export const fetchJob = (jobId: string) => get<Job>(`/api/jobs/${jobId}`)
+
+// ------------------------------------------------------------------ ingest
+export const fetchTargets = () => get<IngestTargetsReport>('/api/ingest/targets')
+export const fetchStagedDocuments = () => get<{
+  documents: {
+    id: string
+    name: string
+    status: string
+    chunks: number
+    chunker?: string
+    parse_engine?: string
+    qa_pairs?: number
+    created_at: string
+    staged: boolean
+  }[]
+  total: number
+}>('/api/ingest/documents')
+export const createIngestJob = (body: IngestRequest) =>
+  post<IngestJobResponse>('/api/ingest/jobs', body)
+export const deleteIndexedDocument = (docId: string) =>
+  del<{ success: boolean }>(`/api/ingest/documents/${docId}`)
+
+// ---------------------------------------------------------------- settings
+export const fetchSettings = () => get<SettingsGroups>('/api/settings/groups')
+export const fetchSettingGroup = (group: SettingsGroup) =>
+  get<{ group: string; values: Record<string, unknown> }>(`/api/settings/${group}`)
+export const saveSettingGroup = (group: SettingsGroup, values: Record<string, unknown>) =>
+  put<{ group: string; values: Record<string, unknown> }>(`/api/settings/${group}`,
+    { values })
+export const resetSettingGroup = (group: SettingsGroup) =>
+  del<{ group: string; values: Record<string, unknown> }>(`/api/settings/${group}`)

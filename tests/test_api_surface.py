@@ -73,6 +73,42 @@ def test_chat_system_and_usage_surface() -> None:
     } <= endpoint_pairs()
 
 
+def test_split_ingest_and_settings_surface() -> None:
+    """The two-page flow's endpoints.
+
+    Splitting and ingest are separate pages, so each side owns its own job
+    endpoints; the settings routes are what the gear icons link to.
+    """
+    assert {
+        # Split: upload, slice preview/download, parse bundle, deletion.
+        ("POST", "/api/split/jobs"),
+        ("GET", "/api/split/jobs"),
+        ("GET", "/api/split/documents/{doc_id}/chunks"),
+        ("GET", "/api/split/documents/{doc_id}/chunks.zip"),
+        ("GET", "/api/split/documents/{doc_id}/parse.zip"),
+        ("DELETE", "/api/split/documents/{doc_id}"),
+        ("POST", "/api/split/documents/{doc_id}/qa"),
+        ("GET", "/api/split/documents/{doc_id}/qa"),
+        ("GET", "/api/split/documents/{doc_id}/qa.zip"),
+        ("POST", "/api/split/estimate"),
+        ("GET", "/api/split/staging"),
+        # Ingest: target resolution, staged pick list, job creation, deletion.
+        ("GET", "/api/ingest/targets"),
+        ("GET", "/api/ingest/documents"),
+        ("POST", "/api/ingest/jobs"),
+        ("DELETE", "/api/ingest/documents/{doc_id}"),
+        # Jobs are shared by both pages.
+        ("GET", "/api/jobs"),
+        ("GET", "/api/jobs/{job_id}"),
+        # Settings groups, addressed by the gear icons.
+        ("GET", "/api/settings/groups"),
+        ("GET", "/api/settings/{group}"),
+        ("PUT", "/api/settings/{group}"),
+        ("DELETE", "/api/settings/{group}"),
+        ("GET", "/api/settings/effective/ai-chunking"),
+    } <= endpoint_pairs()
+
+
 def test_no_route_is_registered_twice() -> None:
     """Including the same router from two places would double-register it.
 

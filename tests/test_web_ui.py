@@ -59,10 +59,34 @@ def test_every_section_with_a_module_is_registered() -> None:
     assert not missing, f'views without a registering module: {sorted(missing)}'
 
 
-def test_the_shell_serves_the_module_entrypoint() -> None:
+def test_the_root_serves_the_react_build_or_the_legacy_shell() -> None:
+    """`/` prefers the built React UI; without a build it falls back to `web/`.
+
+    The build is a `dist/` artifact that is git-ignored, so the fallback path is
+    what a fresh checkout gets. Both must answer 200 and return the entry document,
+    never a JSON 404.
+    """
+    from simplerag.paths import WEBUI_DIST
     response = TestClient(app).get('/')
     assert response.status_code == 200
-    assert 'web/app.js' in response.text
+    assert 'text/html' in response.headers['content-type']
+    if (WEBUI_DIST / 'index.html').is_file():
+        assert '<div id="root">' in response.text
+    else:
+        assert 'web/app.js' in response.text
+
+
+def test_a_client_route_returns_the_react_shell_but_an_api_typo_stays_404() -> None:
+    """Deep links belong to the client router; unknown API paths do not."""
+    from simplerag.paths import WEBUI_DIST
+    client = TestClient(app)
+    if (WEBUI_DIST / 'index.html').is_file():
+        deep_link = client.get('/settings/qa')
+        assert deep_link.status_code == 200
+        assert '<div id="root">' in deep_link.text
+    api_typo = client.get('/api/definitely-not-a-route')
+    assert api_typo.status_code == 404
+    assert api_typo.headers['content-type'].startswith('application/json')
 
 
 def test_config_reports_the_app_version_for_the_header() -> None:

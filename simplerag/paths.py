@@ -10,6 +10,10 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = PROJECT_ROOT / "web"
+# The React frontend's build output. Static, produced by `npm run build` in
+# `webui/`; the app falls back to the legacy `web/` shell when it is absent.
+WEBUI_DIR = PROJECT_ROOT / "webui"
+WEBUI_DIST = WEBUI_DIR / "dist"
 DATA_DIR = PROJECT_ROOT / "data"
 LOGS_DIR = PROJECT_ROOT / "logs"
 ENV_FILE = PROJECT_ROOT / ".env"

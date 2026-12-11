@@ -20,7 +20,7 @@ TEXT_EXTENSIONS = {".txt", ".md", ".markdown", ".csv", ".json", ".log"}
 
 
 def parse_document(path: str, filename: str, raw: bytes | None = None,
-                   progress=None) -> dict:
+                   progress=None, force_mineru: bool = False) -> dict:
     """Convert any supported file into the unified document JSON.
 
     Routing order: plain text → MinerU (when configured for the extension) →
@@ -28,14 +28,25 @@ def parse_document(path: str, filename: str, raw: bytes | None = None,
     converter only when `MINERU_FALLBACK_TO_MARKITDOWN` is enabled; the
     resulting `source.converter` records which path was actually used.
     `progress(task)` is forwarded to the MinerU client for queue reporting.
+
+    `force_mineru=True` makes the split page's explicit checkbox authoritative:
+    MinerU is tried for every extension it supports, regardless of the
+    extension-routing setting. Extensions it does not support (Markdown, plain
+    text) still use the local parser, because sending them upstream can only
+    fail.
     """
     from simplerag.parsing import document_parser, mineru_client
     ext = os.path.splitext(filename)[1].lower()
 
-    if ext in TEXT_EXTENSIONS:
+    if ext in TEXT_EXTENSIONS and not (force_mineru
+                                       and ext in mineru_client.mineru_supported_extensions()):
         return document_parser.parse_text_file(path, filename, raw)
 
-    if mineru_client.should_use_mineru(filename):
+    wants_mineru = (mineru_client.should_use_mineru(filename)
+                    or (force_mineru
+                        and ext in mineru_client.mineru_supported_extensions()
+                        and mineru_client.mineru_available()))
+    if wants_mineru:
         try:
             return mineru_client.parse_with_mineru(path, filename, raw, progress=progress)
         except mineru_client.MinerUError as exc:

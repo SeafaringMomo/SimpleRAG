@@ -52,6 +52,31 @@ def connection():
             error TEXT, document_id TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_conversions_batch ON conversions(batch_id);
+        -- One row per split/ingest/QA run. `jobs` is the new task model; the
+        -- older `ingest_tasks` table stays for the endpoints it still serves.
+        CREATE TABLE IF NOT EXISTS jobs (
+            id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL,
+            params TEXT NOT NULL DEFAULT '{}', result TEXT NOT NULL DEFAULT '{}',
+            message TEXT NOT NULL DEFAULT '', error TEXT,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS job_items (
+            id TEXT PRIMARY KEY, job_id TEXT NOT NULL, doc_id TEXT NOT NULL,
+            filename TEXT NOT NULL DEFAULT '', status TEXT NOT NULL,
+            message TEXT NOT NULL DEFAULT '',
+            progress_done INTEGER NOT NULL DEFAULT 0,
+            progress_total INTEGER NOT NULL DEFAULT 0,
+            error TEXT
+        );
+        CREATE TABLE IF NOT EXISTS job_steps (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL,
+            doc_id TEXT NOT NULL DEFAULT '', key TEXT NOT NULL,
+            status TEXT NOT NULL, message TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_jobs_kind ON jobs(kind, created_at);
+        CREATE INDEX IF NOT EXISTS idx_job_items_job ON job_items(job_id);
+        CREATE INDEX IF NOT EXISTS idx_job_steps_job ON job_steps(job_id);
         """)
         columns = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
         if "chunk_size" not in columns:
@@ -73,6 +98,20 @@ def connection():
         # the stored slices, empty for a document that was indexed directly.
         if "chunkset_key" not in columns:
             db.execute("ALTER TABLE documents ADD COLUMN chunkset_key TEXT NOT NULL DEFAULT ''")
+        # The split pipeline's own record: which chunker ran, whether MinerU
+        # parsed it, and where its local staging directory is.
+        additions = {
+            "chunker": "TEXT NOT NULL DEFAULT 'fixed'",
+            "parse_engine": "TEXT NOT NULL DEFAULT 'local'",
+            "staging_key": "TEXT NOT NULL DEFAULT ''",
+            "qa_pairs": "INTEGER NOT NULL DEFAULT 0",
+            "ingest_profile": "TEXT NOT NULL DEFAULT ''",
+            "milvus_database": "TEXT NOT NULL DEFAULT ''",
+            "neo4j_database": "TEXT NOT NULL DEFAULT ''",
+        }
+        for column, definition in additions.items():
+            if column not in columns:
+                db.execute(f"ALTER TABLE documents ADD COLUMN {column} {definition}")
         yield db
         db.commit()
     finally:
@@ -265,3 +304,135 @@ def claim_conversion(conversion_id: str, *, status: str = "processing",
             "WHERE id=? AND status NOT IN ('processing','indexing')",
             (status, stage, message, now, conversion_id))
         return cursor.rowcount > 0
+
+
+# ------------------------------------------------------------------- jobs
+JOB_TERMINAL = {"completed", "partial", "failed", "cancelled"}
+
+
+def create_job(job_id: str, kind: str, params: dict | None = None) -> None:
+    import json
+    now = datetime.now(timezone.utc).isoformat()
+    with connection() as db:
+        db.execute(
+            "INSERT INTO jobs(id,kind,status,params,result,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (job_id, kind, "queued", json.dumps(params or {}, ensure_ascii=False),
+             "{}", now, now))
+
+
+def add_job_item(job_id: str, doc_id: str, filename: str = "",
+                 total: int = 0) -> str:
+    """Register one document under a job; returns the item id."""
+    import uuid
+    item_id = uuid.uuid4().hex
+    with connection() as db:
+        db.execute(
+            "INSERT INTO job_items(id,job_id,doc_id,filename,status,progress_total) "
+            "VALUES(?,?,?,?,?,?)",
+            (item_id, job_id, doc_id, filename, "queued", int(total)))
+    return item_id
+
+
+def update_job(job_id: str, *, status: str | None = None, message: str | None = None,
+               error: str | None = None, result: dict | None = None) -> None:
+    import json
+    updates: dict[str, object] = {"updated_at": datetime.now(timezone.utc).isoformat()}
+    if status is not None:
+        updates["status"] = status
+    if message is not None:
+        updates["message"] = message
+    if error is not None:
+        updates["error"] = error
+    if result is not None:
+        updates["result"] = json.dumps(result, ensure_ascii=False)
+    columns = ", ".join(f"{key}=?" for key in updates)
+    with connection() as db:
+        db.execute(f"UPDATE jobs SET {columns} WHERE id=?",
+                   (*updates.values(), job_id))
+
+
+def update_job_item(job_id: str, doc_id: str, *, status: str | None = None,
+                    message: str | None = None, done: int | None = None,
+                    total: int | None = None, error: str | None = None) -> None:
+    updates: dict[str, object] = {}
+    if status is not None:
+        updates["status"] = status
+    if message is not None:
+        updates["message"] = message
+    if done is not None:
+        updates["progress_done"] = int(done)
+    if total is not None:
+        updates["progress_total"] = int(total)
+    if error is not None:
+        updates["error"] = error
+    if not updates:
+        return
+    columns = ", ".join(f"{key}=?" for key in updates)
+    with connection() as db:
+        db.execute(f"UPDATE job_items SET {columns} WHERE job_id=? AND doc_id=?",
+                   (*updates.values(), job_id, doc_id))
+
+
+def record_job_step(job_id: str, key: str, status: str, message: str = "",
+                    doc_id: str = "") -> None:
+    """Append-or-replace one step row for a document."""
+    now = datetime.now(timezone.utc).isoformat()
+    with connection() as db:
+        existing = db.execute(
+            "SELECT id FROM job_steps WHERE job_id=? AND doc_id=? AND key=? "
+            "ORDER BY id DESC LIMIT 1", (job_id, doc_id, key)).fetchone()
+        if existing:
+            db.execute("UPDATE job_steps SET status=?,message=?,updated_at=? WHERE id=?",
+                       (status, message, now, existing["id"]))
+        else:
+            db.execute(
+                "INSERT INTO job_steps(job_id,doc_id,key,status,message,updated_at) "
+                "VALUES(?,?,?,?,?,?)",
+                (job_id, doc_id, key, status, message, now))
+
+
+def get_job(job_id: str) -> dict | None:
+    import json
+    with connection() as db:
+        row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not row:
+            return None
+        items = [dict(item) for item in db.execute(
+            "SELECT * FROM job_items WHERE job_id=? ORDER BY rowid", (job_id,))]
+        steps = [dict(step) for step in db.execute(
+            "SELECT * FROM job_steps WHERE job_id=? ORDER BY id", (job_id,))]
+    job = dict(row)
+    job["params"] = json.loads(job["params"] or "{}")
+    job["result"] = json.loads(job["result"] or "{}")
+    job["items"] = items
+    job["steps"] = steps
+    return job
+
+
+def list_jobs(kind: str | None = None, limit: int = 30) -> list[dict]:
+    import json
+    with connection() as db:
+        if kind:
+            rows = db.execute(
+                "SELECT * FROM jobs WHERE kind=? ORDER BY created_at DESC LIMIT ?",
+                (kind, limit)).fetchall()
+        else:
+            rows = db.execute(
+                "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        jobs = []
+        for row in rows:
+            job = dict(row)
+            job["params"] = json.loads(job["params"] or "{}")
+            job["result"] = json.loads(job["result"] or "{}")
+            job["items"] = [dict(item) for item in db.execute(
+                "SELECT * FROM job_items WHERE job_id=? ORDER BY rowid", (job["id"],))]
+            jobs.append(job)
+    return jobs
+
+
+def delete_job(job_id: str) -> None:
+    with connection() as db:
+        db.execute("DELETE FROM job_steps WHERE job_id=?", (job_id,))
+        db.execute("DELETE FROM job_items WHERE job_id=?", (job_id,))
+        db.execute("DELETE FROM jobs WHERE id=?", (job_id,))

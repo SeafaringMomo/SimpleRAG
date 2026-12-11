@@ -1,0 +1,273 @@
+"""Ingest targets, the storage profiles they map onto, and the engine pool.
+
+The three checkboxes are independent, so every combination has a defined
+outcome. The pool's job is to keep those outcomes apart: each storage
+configuration gets its own engine and working directory, and LightRAG's
+environment-driven database names are only in place while it constructs.
+"""
+from __future__ import annotations
+
+import os
+from types import SimpleNamespace
+
+import pytest
+
+from simplerag.services import ingest
+
+
+# -------------------------------------------------------------------- plans
+@pytest.mark.parametrize("minio,milvus,neo4j,profile", [
+    (True, True, True, ingest.PROFILE_FULL),
+    (True, True, False, ingest.PROFILE_VECTORS),
+    (True, False, True, ingest.PROFILE_GRAPH),
+    (True, False, False, ingest.PROFILE_ARCHIVE),
+    (False, True, True, ingest.PROFILE_FULL),
+    (False, True, False, ingest.PROFILE_VECTORS),
+    (False, False, True, ingest.PROFILE_GRAPH),
+])
+def test_every_target_combination_has_a_profile(minio, milvus, neo4j, profile) -> None:
+    result = ingest.plan(minio=minio, milvus=milvus, neo4j=neo4j)
+
+    assert result.profile == profile
+    assert result.targets.minio is minio
+    assert result.targets.milvus is milvus
+    assert result.targets.neo4j is neo4j
+
+
+def test_nothing_selected_is_refused() -> None:
+    with pytest.raises(ingest.IngestTargetError, match="至少选择一个"):
+        ingest.plan(minio=False, milvus=False, neo4j=False)
+
+
+def test_vectors_only_skips_extraction() -> None:
+    assert ingest.plan(minio=False, milvus=True, neo4j=False).skip_kg is True
+
+
+def test_a_graph_without_vectors_is_flagged_as_not_retrievable() -> None:
+    result = ingest.plan(minio=False, milvus=False, neo4j=True)
+
+    assert result.retrievable is False
+    assert result.skip_kg is False
+    assert any("重建" in warning for warning in result.warnings)
+
+
+def test_archive_warns_that_no_index_is_built() -> None:
+    result = ingest.plan(minio=True, milvus=False, neo4j=False)
+
+    assert result.retrievable is False
+    assert any("归档" in warning for warning in result.warnings)
+
+
+def test_full_ingest_has_no_warnings() -> None:
+    result = ingest.plan(minio=True, milvus=True, neo4j=True)
+
+    assert result.warnings == []
+    assert result.retrievable is True
+
+
+def test_the_profile_table_and_the_planner_agree() -> None:
+    """A profile with volumes must not accidentally be archive-only."""
+    assert ingest.PROFILES[ingest.PROFILE_ARCHIVE][2] is False
+    assert ingest.RETRIEVABLE[ingest.PROFILE_ARCHIVE] is False
+    assert ingest.RETRIEVABLE[ingest.PROFILE_GRAPH] is False
+    assert ingest.RETRIEVABLE[ingest.PROFILE_VECTORS] is True
+
+
+# ------------------------------------------------------------- target names
+def test_target_names_fall_back_to_the_configured_defaults(monkeypatch) -> None:
+    secret = SimpleNamespace(
+        lightrag_minio_bucket="lr-bucket", minio_bucket="base",
+        milvus_database="db1", lightrag_workspace="ws")
+    monkeypatch.setattr(ingest, "settings", secret)
+
+    described = ingest.Targets().describe()
+
+    assert described["bucket"] == "lr-bucket"
+    assert described["milvus_database"] == "db1"
+    assert described["milvus_workspace"] == "ws"
+
+
+def test_explicit_names_win(monkeypatch) -> None:
+    secret = SimpleNamespace(lightrag_minio_bucket="lr", minio_bucket="base",
+                             milvus_database="db1", lightrag_workspace="ws")
+    monkeypatch.setattr(ingest, "settings", secret)
+
+    described = ingest.Targets(minio=True, bucket="other", milvus_database="db2",
+                               milvus_workspace="ws2",
+                               neo4j_database="neo4j").describe()
+
+    assert described["bucket"] == "other"
+    assert described["milvus_database"] == "db2"
+    assert described["neo4j_database"] == "neo4j"
+
+
+# --------------------------------------------------------------- environment
+def test_the_database_names_are_only_set_while_constructing() -> None:
+    before = {key: os.environ.get(key) for key in
+              ("MILVUS_DB_NAME", "NEO4J_DATABASE", "MILVUS_WORKSPACE")}
+
+    with ingest._environment("full", "db-x", "neo-x", "ws-x"):
+        assert os.environ["MILVUS_DB_NAME"] == "db-x"
+        assert os.environ["NEO4J_DATABASE"] == "neo-x"
+        assert os.environ["MILVUS_WORKSPACE"] == "ws-x"
+
+    after = {key: os.environ.get(key) for key in before}
+    assert after == before
+
+
+def test_an_empty_database_clears_the_variable_inside_the_block() -> None:
+    os.environ["MILVUS_DB_NAME"] = "existing"
+    try:
+        with ingest._environment("full", "", "", ""):
+            assert "MILVUS_DB_NAME" not in os.environ
+        assert os.environ["MILVUS_DB_NAME"] == "existing"
+    finally:
+        os.environ.pop("MILVUS_DB_NAME", None)
+
+
+def test_the_environment_is_restored_when_the_body_raises() -> None:
+    os.environ["NEO4J_DATABASE"] = "original"
+    try:
+        with pytest.raises(RuntimeError):
+            with ingest._environment("full", "db", "other", ""):
+                raise RuntimeError("boom")
+        assert os.environ["NEO4J_DATABASE"] == "original"
+    finally:
+        os.environ.pop("NEO4J_DATABASE", None)
+
+
+# -------------------------------------------------------------------- pool
+class FakeEngine:
+    def __init__(self, working_dir=""):
+        self.working_dir = working_dir
+        self._started = True
+        self.stopped = False
+
+    def start(self):
+        self._started = True
+
+    def stop(self):
+        self.stopped = True
+        self._started = False
+
+
+def test_the_pool_reuses_an_engine_for_the_same_key(monkeypatch) -> None:
+    built: list[tuple] = []
+    pool = ingest.EnginePool(limit=6)
+
+    def fake_build(key):
+        built.append(key)
+        return FakeEngine(str(key))
+
+    monkeypatch.setattr(pool, "_build", fake_build)
+
+    first = pool.acquire(profile="full", milvus_database="db", neo4j_database="n",
+                         workspace="ws")
+    second = pool.acquire(profile="full", milvus_database="db", neo4j_database="n",
+                          workspace="ws")
+
+    assert first is second
+    assert len(built) == 1
+
+
+def test_a_different_database_is_a_different_engine(monkeypatch) -> None:
+    built: list[tuple] = []
+    pool = ingest.EnginePool(limit=6)
+    monkeypatch.setattr(pool, "_build", lambda key: built.append(key) or FakeEngine())
+
+    pool.acquire(profile="full", milvus_database="db1")
+    pool.acquire(profile="full", milvus_database="db2")
+    pool.acquire(profile="vectors", milvus_database="db1")
+
+    assert len(built) == 3
+
+
+def test_the_pool_evicts_the_least_recently_used(monkeypatch) -> None:
+    pool = ingest.EnginePool(limit=2)
+    monkeypatch.setattr(pool, "_build", lambda key: FakeEngine(str(key)))
+
+    pool.acquire(profile="full", milvus_database="a")
+    pool.acquire(profile="full", milvus_database="b")
+    # Touch "a" so "b" becomes the eviction candidate.
+    pool.acquire(profile="full", milvus_database="a")
+    pool.acquire(profile="full", milvus_database="c")
+
+    keys = [entry["milvus_database"] for entry in pool.describe()]
+    assert set(keys) == {"a", "c"}
+
+
+def test_an_evicted_engine_is_stopped(monkeypatch) -> None:
+    pool = ingest.EnginePool(limit=1)
+    engines: list[FakeEngine] = []
+
+    def build(key):
+        engine = FakeEngine(str(key))
+        engines.append(engine)
+        return engine
+
+    monkeypatch.setattr(pool, "_build", build)
+
+    pool.acquire(profile="full", milvus_database="a")
+    pool.acquire(profile="full", milvus_database="b")
+
+    assert engines[0].stopped is True
+    assert engines[1].stopped is False
+
+
+def test_closing_the_pool_stops_every_engine(monkeypatch) -> None:
+    pool = ingest.EnginePool(limit=6)
+    engines: list[FakeEngine] = []
+
+    def build(key):
+        engine = FakeEngine(str(key))
+        engines.append(engine)
+        return engine
+
+    monkeypatch.setattr(pool, "_build", build)
+    pool.acquire(profile="full", milvus_database="a")
+    pool.acquire(profile="vectors", milvus_database="b")
+
+    pool.close()
+
+    assert all(engine.stopped for engine in engines)
+    assert pool.describe() == []
+
+
+def test_the_working_directory_separates_configurations() -> None:
+    a = ingest._dir_name(("full", "db1", "neo4j", "ws"))
+    b = ingest._dir_name(("vectors", "db1", "neo4j", "ws"))
+
+    assert a != b
+    assert "full" in a and "db1" in a and "ws" in a
+
+
+# ---------------------------------------------------------------- prechunk
+def test_a_prechunked_insert_registers_its_slices_by_text_hash() -> None:
+    from simplerag.services import lightrag_engine
+
+    engine = lightrag_engine.LightRAGEngine.__new__(lightrag_engine.LightRAGEngine)
+    engine._prechunk_lock = __import__("threading").Lock()
+    engine._prechunked = {}
+
+    text = "正文内容"
+    key = lightrag_engine._slice_key(lightrag_engine._as_text(text))
+    engine._prechunked[key] = [{"content": "甲", "tokens": 1, "chunk_order_index": 0}]
+
+    rows = engine._dispatch_chunking(None, text, None, False, 10, 120)
+
+    assert [row["content"] for row in rows] == ["甲"]
+
+
+def test_a_different_text_falls_back_to_lightrags_chunker() -> None:
+    import pytest as _pytest
+    _pytest.importorskip("lightrag")
+    from simplerag.services import lightrag_engine
+
+    engine = lightrag_engine.LightRAGEngine.__new__(lightrag_engine.LightRAGEngine)
+    engine._prechunk_lock = __import__("threading").Lock()
+    engine._prechunked = {}
+
+    from lightrag.utils import TiktokenTokenizer
+    rows = engine._dispatch_chunking(TiktokenTokenizer(), "abcdef", None, False, 0, 120)
+
+    assert rows and rows[0]["content"]

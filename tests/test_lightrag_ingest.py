@@ -44,15 +44,15 @@ def fixed_chunker():
 def test_missing_package_is_an_error_when_the_engine_is_chosen(monkeypatch) -> None:
     monkeypatch.setattr(lightrag_ingest, "is_lightrag_available", lambda: False)
 
-    with pytest.raises(lightrag_ingest.LightRAGIngestError, match="not installed"):
+    with pytest.raises(lightrag_ingest.LightRAGIngestError, match="LightRAG is not available"):
         lightrag_ingest.require_lightrag()
 
 
 def test_index_reports_lightrag_chunk_count_and_collection(monkeypatch, fixed_chunker) -> None:
     seen: list[dict] = []
     engine = SimpleNamespace(
-        insert=lambda text, ids=None, file_paths=None, skip_kg=False: seen.append(
-            {"ids": ids, "skip_kg": skip_kg}),
+        insert=lambda text, ids=None, file_paths=None, skip_kg=False,
+        prechunked=None: seen.append({"ids": ids, "skip_kg": skip_kg}),
         document_status=lambda doc_id: {"chunks_count": 4},
         collection_names=lambda: {"chunks": "ws_chunks_m_3d",
                                   "entities": "ws_entities_m_3d",
@@ -76,7 +76,8 @@ def test_skip_kg_is_forwarded_to_the_engine(monkeypatch, fixed_chunker) -> None:
     """Vectors-only materialization must not pay for entity extraction."""
     seen: list[bool] = []
     engine = SimpleNamespace(
-        insert=lambda text, ids=None, file_paths=None, skip_kg=False: seen.append(skip_kg),
+        insert=lambda text, ids=None, file_paths=None, skip_kg=False,
+        prechunked=None: seen.append(skip_kg),
         document_status=lambda doc_id: {"chunks_count": 2},
         collection_names=lambda: {},
         chunk_limits=fixed_chunker,
