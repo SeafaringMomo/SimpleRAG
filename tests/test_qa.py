@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from simplerag.services import chunking, qa, staging
+from rag_workbench.services import chunking, qa, staging
 
 
 @pytest.fixture()
@@ -57,7 +57,7 @@ def fake_model(monkeypatch, per_chunk: dict[int, object]):
             message=SimpleNamespace(content=per_chunk.get(
                 index, '{"pairs":[]}')))])
 
-    import simplerag.core.model_registry as registry_module
+    import rag_workbench.core.model_registry as registry_module
     monkeypatch.setattr(registry_module.registry, "chat", chat)
     return calls
 
@@ -91,7 +91,7 @@ def test_a_short_slice_is_capped_at_one_pair(staged, monkeypatch) -> None:
         return SimpleNamespace(choices=[SimpleNamespace(
             message=SimpleNamespace(content=pairs_json()))])
 
-    import simplerag.core.model_registry as registry_module
+    import rag_workbench.core.model_registry as registry_module
     monkeypatch.setattr(registry_module.registry, "chat", chat)
 
     qa.generate_for_document(doc_id, pairs_per_chunk=3)
@@ -182,7 +182,7 @@ def test_zero_pairs_means_no_calls(staged, monkeypatch) -> None:
         return SimpleNamespace(choices=[SimpleNamespace(
             message=SimpleNamespace(content='{"pairs":[]}'))])
 
-    import simplerag.core.model_registry as registry_module
+    import rag_workbench.core.model_registry as registry_module
     monkeypatch.setattr(registry_module.registry, "chat", chat)
 
     run = qa.generate_for_document(doc_id, pairs_per_chunk=0)

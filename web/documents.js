@@ -91,7 +91,7 @@ function shell() {
         </select>
         <select id="doc-engine">
           <option value="all">全部引擎</option>
-          <option value="native">SimpleRAG 原生</option>
+          <option value="native">rag-workbench 原生</option>
           <option value="lightrag">LightRAG 图谱</option>
         </select>
         <select id="doc-sort">

@@ -13,8 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from simplerag.config import settings
-from simplerag.services import lightrag_engine
+from rag_workbench.config import settings
+from rag_workbench.services import lightrag_engine
 
 
 class FakeRAG:

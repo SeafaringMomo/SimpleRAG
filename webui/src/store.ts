@@ -17,7 +17,7 @@ interface AppState {
   dismiss: (id: number) => void
 }
 
-const STORAGE_KEY = 'simplerag.theme'
+const STORAGE_KEY = 'rag-workbench.theme'
 
 function initialTheme(): Theme {
   const stored = window.localStorage.getItem(STORAGE_KEY)

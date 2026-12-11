@@ -13,11 +13,11 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from simplerag.api.app import app
-from simplerag.api.routes import ingest as ingest_routes
-from simplerag.api.routes import settings as settings_routes
-from simplerag.api.routes import split as split_routes
-from simplerag.services import chunking, staging
+from rag_workbench.api.app import app
+from rag_workbench.api.routes import ingest as ingest_routes
+from rag_workbench.api.routes import settings as settings_routes
+from rag_workbench.api.routes import split as split_routes
+from rag_workbench.services import chunking, staging
 
 
 @pytest.fixture()
@@ -28,7 +28,7 @@ def client(tmp_path, monkeypatch):
     fabricated jobs in the developer's ledger and the running app would show a
     document that was never uploaded.
     """
-    from simplerag.core import usage_store
+    from rag_workbench.core import usage_store
     ledger = SimpleNamespace(database_path=str(tmp_path / "ledger.sqlite3"))
     monkeypatch.setattr(usage_store, "settings", ledger)
     usage_store.init_db()
@@ -203,7 +203,7 @@ def test_ingest_answers_with_the_resolved_profile(client, staged_doc,
 
 def test_the_target_report_names_the_resolved_collection(client, monkeypatch) -> None:
     monkeypatch.setattr(ingest_routes, "_milvus_client", lambda: None)
-    from simplerag.services import engines
+    from rag_workbench.services import engines
     monkeypatch.setattr(engines, "lightrag_workspace", lambda: "ws")
     monkeypatch.setattr(engines, "lightrag_collection", lambda *a, **k: "ws_chunks")
 

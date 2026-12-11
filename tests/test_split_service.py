@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from simplerag.services import chunking, qa, split, staging
+from rag_workbench.services import chunking, qa, split, staging
 
 DOCUMENT = {
     "source": {"converter": "test"},
@@ -81,7 +81,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(split, "update_job_item",
                         lambda *a, **k: items.append((a, k)))
 
-    from simplerag.services import documents as documents_service
+    from rag_workbench.services import documents as documents_service
     monkeypatch.setattr(documents_service, "parse_document",
                         lambda path, filename, raw, progress=None, force_mineru=False:
                         DOCUMENT)
@@ -117,7 +117,7 @@ def test_a_fixed_split_stages_the_slices_and_marks_the_row_chunked(env) -> None:
 
 
 def test_a_fixed_split_never_touches_a_database_engine(env, monkeypatch) -> None:
-    from simplerag.services import lightrag_ingest
+    from rag_workbench.services import lightrag_ingest
     monkeypatch.setattr(lightrag_ingest, "index_document_lightrag",
                         lambda *a, **k: pytest.fail("splitting must not index"))
 
@@ -143,7 +143,7 @@ def test_the_original_is_kept_for_download(env) -> None:
 
 # ----------------------------------------------------------------------- AI
 def test_an_ai_split_records_its_counters(env, monkeypatch) -> None:
-    from simplerag.services import ai_chunking
+    from rag_workbench.services import ai_chunking
 
     monkeypatch.setattr(ai_chunking, "split_semantic", lambda *a, **k:
                         ai_chunking.SemanticResult(
@@ -165,7 +165,7 @@ def test_an_ai_split_records_its_counters(env, monkeypatch) -> None:
 
 def test_an_ai_split_uses_the_defaults_of_its_own_unit(env, monkeypatch) -> None:
     """AI limits are characters; they must not be read as tokens."""
-    from simplerag.services import ai_chunking
+    from rag_workbench.services import ai_chunking
     seen: dict = {}
     monkeypatch.setattr(ai_chunking, "split_semantic",
                         lambda document, **kwargs:
@@ -179,7 +179,7 @@ def test_an_ai_split_uses_the_defaults_of_its_own_unit(env, monkeypatch) -> None
 
 # ------------------------------------------------------------------ MinerU
 def test_mineru_is_used_only_when_the_box_is_ticked(env, monkeypatch) -> None:
-    from simplerag.services import documents as documents_service
+    from rag_workbench.services import documents as documents_service
     calls: list[bool] = []
     monkeypatch.setattr(documents_service, "parse_document",
                         lambda path, filename, raw, progress=None,
@@ -216,7 +216,7 @@ def test_an_unknown_chunker_is_rejected(env) -> None:
 
 
 def test_an_empty_document_fails_without_writing_a_chunk_set(env, monkeypatch) -> None:
-    from simplerag.services import documents as documents_service
+    from rag_workbench.services import documents as documents_service
     monkeypatch.setattr(documents_service, "parse_document",
                         lambda *a, **k: {"markdown": "", "pages": [], "metadata": {}})
 

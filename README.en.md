@@ -1,4 +1,4 @@
-# SimpleRAG — Model & RAG Workbench
+# rag-workbench — Model & RAG Workbench
 
 A single-user FastAPI web prototype: OpenAI-compatible model health checks and chat, BGE embeddings, MinerU/MarkItDown document parsing and batch conversion, **LightRAG graph-augmented retrieval**, Milvus vector search, MinIO object storage, and a SQLite token usage ledger. Storage IO goes through the separate `rag-store` storage gateway; this repository keeps only the client side.
 
@@ -59,7 +59,7 @@ Requires Python 3.12 and [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uv sync                      # creates .venv and installs from pyproject.toml
-uv run python app.py         # or: uv run simplerag
+uv run python app.py         # or: uv run rag-workbench
 ```
 
 Storage IO goes through the storage gateway by default, so **start the gateway first**
@@ -78,7 +78,7 @@ To talk to Milvus / MinIO directly instead, set `RAG_STORE_STORAGE_MODE=direct` 
 
 Open `http://127.0.0.1:8000` (host and port come from `HOST` / `PORT` in `.env`); the API docs are at `/docs`.
 
-Nothing depends on the current working directory: `web/`, `data/`, `logs/` and `.env` are resolved from the package location by `simplerag/paths.py`, so the app behaves the same when launched from anywhere or after the project directory is moved.
+Nothing depends on the current working directory: `web/`, `data/`, `logs/` and `.env` are resolved from the package location by `rag_workbench/paths.py`, so the app behaves the same when launched from anywhere or after the project directory is moved.
 
 ### Two steps: split first, ingest later
 
@@ -159,7 +159,7 @@ The directory can then be tarred or rsynced elsewhere and still work. `bin/pytho
 
 ```
 app.py                 thin launcher, re-exports app; keeps `uvicorn app:app` working
-simplerag/             the application package
+rag_workbench/         the application package
   config.py            environment settings
   paths.py             project root / web / webui / data / logs anchors
   logging_config.py    logging
@@ -239,7 +239,7 @@ scripts/slim_lightrag.sh --dry-run                 # optional: preview what will
 scripts/slim_lightrag.sh                           # optional: drop the server UI, tests, examples
 ```
 
-`simplerag/services/lightrag_runtime.py` resolves at runtime: an installed
+`rag_workbench/services/lightrag_runtime.py` resolves at runtime: an installed
 `lightrag` package wins; otherwise `LightRAG/` is inserted into `sys.path` and
 imported; with neither, it raises and names the expected path. So no
 `lightrag-hku` dependency and no `lightrag-server` are needed. `LightRAG/` is a
@@ -319,13 +319,13 @@ The gateway listens on `127.0.0.1:8765` by default, mounting `/mcp/vector` and `
 
 The workbench reads only the connection values from its own `.env` (`RAG_STORE_PUBLIC_URL` or `RAG_STORE_GATEWAY_HOST`/`RAG_STORE_GATEWAY_PORT`, `RAG_STORE_AUTH_MODE`, `RAG_STORE_DEV_TOKEN`, `RAG_STORE_MAX_INLINE_KB`), and **those must match the gateway's `.env`**. `RAG_STORE_STORAGE_MODE=gateway` (the default) routes storage through the gateway; `direct` falls back to the Milvus / MinIO SDKs.
 
-The application side lives in `simplerag/clients/`: `gateway.py` owns sessions, auth and error classification; `vector_store.py` / `object_store.py` expose the same verbs the direct path did. Vectors travel as base64 float32, and objects above the inline limit switch to a presigned upload/download automatically.
+The application side lives in `rag_workbench/clients/`: `gateway.py` owns sessions, auth and error classification; `vector_store.py` / `object_store.py` expose the same verbs the direct path did. Vectors travel as base64 float32, and objects above the inline limit switch to a presigned upload/download automatically.
 
 The tool list, `/v1` routes, auth flow and error semantics live in that repository's `README.md` and `INTERFACE.md`.
 
 ## Development notes
 
-Imports use package-absolute paths (`from simplerag.config import settings`) — no relative imports, no `sys.path` tricks, no symlink shims. The workbench does not import `rag_store`; it reaches storage through the gateway's HTTP interface.
+Imports use package-absolute paths (`from rag_workbench.config import settings`) — no relative imports, no `sys.path` tricks, no symlink shims. The workbench does not import `rag_store`; it reaches storage through the gateway's HTTP interface.
 
 ```bash
 uv run python app.py            # or

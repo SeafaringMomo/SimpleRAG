@@ -5,7 +5,7 @@
 # repeatable way to keep only the logic: the package itself, its chunker,
 # parser, storage backends and prompts. The server stack, web UI, tests and
 # docs are not used — the workbench imports `lightrag` directly
-# (`simplerag/services/lightrag_runtime.py`) and has its own frontend.
+# (`rag_workbench/services/lightrag_runtime.py`) and has its own frontend.
 #
 # Safe to re-run. Pass --dry-run to see what would be removed.
 set -euo pipefail

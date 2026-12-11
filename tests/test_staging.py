@@ -12,7 +12,7 @@ import zipfile
 
 import pytest
 
-from simplerag.services import chunking, staging
+from rag_workbench.services import chunking, staging
 
 
 @pytest.fixture()

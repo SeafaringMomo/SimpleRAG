@@ -6,7 +6,7 @@
 import { $, $$, api, loadConfig, bus, toast, engineInfo, esc, fmt, badge } from './core.js';
 export { $, $$, api, loadConfig, bus, toast, engineInfo, esc, fmt, badge };
 
-const THEME_KEY = 'simplerag.theme';
+const THEME_KEY = 'rag-workbench.theme';
 
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;

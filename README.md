@@ -1,4 +1,4 @@
-# SimpleRAG — 模型与 RAG 工作台
+# rag-workbench — 模型与 RAG 工作台
 
 面向单用户的 FastAPI Web 原型：OpenAI 兼容模型连通检查与聊天、BGE 向量调用、MinerU/MarkItDown 文档解析与批量转换、**LightRAG 图谱增强检索**、Milvus 向量检索、MinIO 原件存储、SQLite Token 用量账本。存储读写经独立的 `rag-store` 存储网关，本仓库只保留客户端。
 
@@ -59,7 +59,7 @@ cp .env.example .env      # 然后填写 AI_API_KEY 与各远程服务地址
 
 ```bash
 uv sync                      # 按 pyproject.toml 建 .venv 并装依赖
-uv run python app.py         # 或 uv run simplerag
+uv run python app.py         # 或 uv run rag-workbench
 ```
 
 存储读写默认经存储网关，所以**先把网关跑起来**（它在 `rag-store` 仓库，是一个独立服务）：
@@ -76,7 +76,7 @@ cd ../rag-store && docker run --rm -p 127.0.0.1:8765:8765 rag-store
 
 打开 `http://127.0.0.1:8000`（地址与端口由 `.env` 的 `HOST` / `PORT` 决定），API 文档在 `/docs`。
 
-工作目录无关：`web/`、`data/`、`logs/` 与 `.env` 都由 `simplerag/paths.py` 按包位置定位，从任意目录启动、或把整个项目目录搬走后都指向同一处。
+工作目录无关：`web/`、`data/`、`logs/` 与 `.env` 都由 `rag_workbench/paths.py` 按包位置定位，从任意目录启动、或把整个项目目录搬走后都指向同一处。
 
 ### 两步流程：先切分，再入库
 
@@ -145,7 +145,7 @@ uv sync
 
 ```
 app.py                 薄启动器，re-export app，保留 `uvicorn app:app`
-simplerag/             应用包
+rag_workbench/        应用包
   config.py            环境配置
   paths.py             项目根 / web / webui / data / logs 定位
   logging_config.py    日志
@@ -218,7 +218,7 @@ scripts/slim_lightrag.sh --dry-run                 # 可选：先看会删掉什
 scripts/slim_lightrag.sh                           # 可选：删掉 server 前端、测试、示例
 ```
 
-`simplerag/services/lightrag_runtime.py` 在运行时解析：先看是否已安装 `lightrag`
+`rag_workbench/services/lightrag_runtime.py` 在运行时解析：先看是否已安装 `lightrag`
 包，没有就把 `LightRAG/` 插进 `sys.path` 再 import；两者都没有时报错并指出期望路径。
 因此本仓库不需要 `lightrag-hku` 依赖，也不用 `lightrag-server`。`LightRAG/` 是
 git-ignored 的第三方源码，不属于本仓库。
@@ -299,7 +299,7 @@ RAG_STORE_MCP_ENABLED=true .venv/bin/python -m rag_store.gateway.main
 一致**。`RAG_STORE_STORAGE_MODE=gateway`（默认）经网关读写存储，`direct` 回退为
 直连 Milvus / MinIO SDK。
 
-应用侧实现在 `simplerag/clients/`：`gateway.py` 负责会话、鉴权与错误分类，
+应用侧实现在 `rag_workbench/clients/`：`gateway.py` 负责会话、鉴权与错误分类，
 `vector_store.py` / `object_store.py` 提供与直连时等价的动词。向量以 base64
 float32 传输；对象超过内联上限时自动改为预签名直传/直取。
 
@@ -307,7 +307,7 @@ float32 传输；对象超过内联上限时自动改为预签名直传/直取�
 
 ## 开发说明
 
-导入统一用包内绝对路径（如 `from simplerag.config import settings`），不用相对导入，也不依赖 `sys.path` 或软链。工作台不 import `rag_store`，只通过 gateway 的 HTTP 接口访问存储服务。
+导入统一用包内绝对路径（如 `from rag_workbench.config import settings`），不用相对导入，也不依赖 `sys.path` 或软链。工作台不 import `rag_store`，只通过 gateway 的 HTTP 接口访问存储服务。
 
 ```bash
 uv run python app.py            # 或

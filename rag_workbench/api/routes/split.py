@@ -1,0 +1,292 @@
+"""Split routes: upload → parse → chunk → stage, and the slice downloads.
+
+An upload answers immediately with a job id; parsing and chunking run on a
+bounded pool because MinerU calls and model-backed splitting are slow and
+should not hold the request. Nothing here writes a vector store, so the page
+works while Milvus, Neo4j and the MCP gateway are down.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import tempfile
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
+from fastapi import (APIRouter, BackgroundTasks, File, Form, HTTPException,
+                     UploadFile)
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+
+from rag_workbench.api import runtime
+from rag_workbench.api.routes.conversions import zip_headers
+from rag_workbench.config import settings
+from rag_workbench.core.usage_store import (add_job_item, create_job, get_job,
+                                        list_jobs, update_job)
+from rag_workbench.services import split as split_service
+from rag_workbench.services import staging
+
+router = APIRouter()
+
+ALLOWED_EXTENSIONS = {".docx", ".txt", ".md", ".markdown", ".xlsx", ".xls",
+                      ".csv", ".pptx", ".html", ".pdf", ".png", ".jpg",
+                      ".jpeg", ".tif", ".tiff"}
+
+# Splits are CPU- and network-bound (MinerU, model calls); a small pool keeps a
+# batch from all hitting the provider at once.
+split_pool = ThreadPoolExecutor(max_workers=max(1, settings.conversion_workers),
+                                thread_name_prefix="split")
+
+
+class QARequest(BaseModel):
+    pairs_per_chunk: int | None = Field(default=None, ge=0, le=20)
+    model: str | None = None
+
+
+@router.get("/api/split/jobs")
+async def split_jobs(limit: int = 30):
+    return list_jobs(kind="split", limit=max(1, min(limit, 200)))
+
+
+@router.get("/api/jobs")
+async def all_jobs(kind: str | None = None, limit: int = 30):
+    """Jobs of every kind; the settings and overview pages read this."""
+    return list_jobs(kind=kind, limit=max(1, min(limit, 200)))
+
+
+@router.get("/api/jobs/{job_id}")
+async def job_detail(job_id: str):
+    job = get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    return job
+
+
+@router.post("/api/split/jobs")
+async def create_split_job(
+    file: UploadFile = File(...),
+    chunker: str = Form("fixed"),
+    chunk_size: int | None = Form(None),
+    chunk_overlap: int | None = Form(None),
+    ai_model: str = Form(""),
+    ai_window_chars: int | None = Form(None),
+    ai_max_chars: int | None = Form(None),
+    ai_min_chars: int | None = Form(None),
+    use_mineru: bool = Form(False),
+    qa_pairs: int = Form(0, ge=0, le=20),
+    qa_model: str = Form(""),
+    background_tasks: BackgroundTasks = None,
+):
+    filename = os.path.basename(file.filename or "upload")
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(415, f"Unsupported file type: {ext}")
+    if chunker not in split_service.SPLITTERS:
+        raise HTTPException(422, f"unknown chunker {chunker!r}")
+    if qa_pairs < 0 or qa_pairs > settings.qa_max_pairs_per_chunk:
+        raise HTTPException(
+            422, f"问答对数量必须在 0 到 {settings.qa_max_pairs_per_chunk} 之间")
+
+    payload = await file.read(settings.max_upload_mb * 1024 * 1024 + 1)
+    if len(payload) > settings.max_upload_mb * 1024 * 1024:
+        raise HTTPException(413, f"Maximum upload size is {settings.max_upload_mb} MB")
+
+    ai_options = None
+    if chunker == split_service.SPLITTER_AI:
+        ai_options = {key: value for key, value in {
+            "model": ai_model or None,
+            "window_chars": ai_window_chars,
+            "max_chars": ai_max_chars,
+            "min_chars": ai_min_chars,
+        }.items() if value is not None}
+
+    size, overlap = split_service._limits(chunker, chunk_size, chunk_overlap)
+    try:
+        split_service.validate_limits(chunker=chunker, chunk_size=size,
+                                      chunk_overlap=overlap)
+    except split_service.SplitError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    job_id = uuid.uuid4().hex
+    doc_id = split_service.new_doc_id()
+    params = {"filename": filename, "chunker": chunker, "chunk_size": size,
+              "chunk_overlap": overlap, "use_mineru": use_mineru,
+              "qa_pairs": qa_pairs, "ai_options": ai_options or {}}
+    create_job(job_id, "split", params)
+    add_job_item(job_id, doc_id, filename)
+    update_job(job_id, status="running", message="已接收文件")
+
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=ext,
+                                         dir=settings.upload_dir) as temp:
+            temp.write(payload)
+            temp_path = temp.name
+    except Exception as exc:
+        update_job(job_id, status="failed", error=str(exc)[:2000])
+        raise HTTPException(502, str(exc)) from exc
+
+    # The background task owns the temp file until it finishes.
+    background_tasks.add_task(
+        run_split_job, job_id, doc_id, temp_path, filename, payload,
+        file.content_type or "application/octet-stream", chunker, size, overlap,
+        ai_options, use_mineru, qa_pairs, qa_model or None)
+    return {"job_id": job_id, "document_id": doc_id, "filename": filename,
+            "status": "queued", "chunker": chunker}
+
+
+def run_split_job(job_id: str, doc_id: str, path: str, filename: str,
+                  payload: bytes, content_type: str, chunker: str, size: int,
+                  overlap: int, ai_options: dict | None, use_mineru: bool,
+                  qa_pairs: int, qa_model: str | None) -> None:
+    """Pool body of a split; the temp file is removed whatever happens."""
+    def job():
+        try:
+            split_service.split_document(
+                job_id=job_id, doc_id=doc_id, filename=filename, path=path,
+                raw=payload, content_type=content_type, chunker=chunker,
+                chunk_size=size, chunk_overlap=overlap, ai_options=ai_options,
+                use_mineru=use_mineru, qa_pairs=qa_pairs, qa_model=qa_model)
+            update_job(job_id, status="completed", message="切分完成")
+        except Exception as exc:
+            runtime.logger.exception("Split job failed job_id=%s", job_id)
+            update_job(job_id, status="failed", error=str(exc)[:2000],
+                       message="切分失败")
+        finally:
+            if os.path.exists(path):
+                os.unlink(path)
+            _close_job(job_id)
+
+    split_pool.submit(job)
+
+
+def _close_job(job_id: str) -> None:
+    """Mark a job partial when any item failed, completed when none did."""
+    job = get_job(job_id)
+    if not job:
+        return
+    items = job.get("items") or []
+    failed = [item for item in items if item["status"] == "failed"]
+    if failed and len(failed) == len(items):
+        return  # already failed
+    if failed:
+        update_job(job_id, status="partial",
+                   message=f"{len(failed)} 个文档失败")
+
+
+@router.get("/api/split/documents/{doc_id}/chunks")
+async def chunks(doc_id: str, offset: int = 0, limit: int = 100):
+    try:
+        manifest = staging.load_manifest(doc_id)
+        slices = staging.load_chunks(doc_id)
+    except staging.StagingError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    offset = max(0, offset)
+    limit = max(1, min(limit, 500))
+    return {"manifest": manifest, "total": len(slices), "offset": offset,
+            "limit": limit,
+            "chunks": [chunk.as_dict() for chunk in slices[offset:offset + limit]]}
+
+
+@router.get("/api/split/documents/{doc_id}/chunks.zip")
+async def chunks_zip(doc_id: str):
+    try:
+        manifest = staging.load_manifest(doc_id)
+        payload = staging.build_zip(doc_id, manifest.get("filename", ""))
+    except staging.StagingError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    stem = os.path.splitext(manifest.get("filename") or "chunks")[0] or "chunks"
+    return Response(payload, media_type="application/zip",
+                    headers=zip_headers(f"{stem}-chunks.zip"))
+
+
+@router.get("/api/split/documents/{doc_id}/parse.zip")
+async def parse_zip(doc_id: str):
+    try:
+        payload = staging.build_parse_zip(doc_id)
+    except staging.StagingError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return Response(payload, media_type="application/zip",
+                    headers=zip_headers(f"{doc_id}-parse.zip"))
+
+
+@router.delete("/api/split/documents/{doc_id}")
+async def remove_document(doc_id: str):
+    """Delete a staged document. An indexed one is refused (use ingest delete)."""
+    from rag_workbench.core.usage_store import connection
+    with connection() as db:
+        row = db.execute("SELECT status FROM documents WHERE id=?", (doc_id,)).fetchone()
+    if row and row["status"] == "ready":
+        raise HTTPException(409, "已入库的文档请从入库页删除")
+    split_service.remove_document(doc_id)
+    return {"success": True, "id": doc_id}
+
+
+@router.post("/api/split/documents/{doc_id}/qa")
+async def regenerate_qa(doc_id: str, req: QARequest,
+                        background_tasks: BackgroundTasks = None):
+    """Generate (or regenerate) question/answer pairs for a staged document."""
+    if not staging.has_chunkset(doc_id):
+        raise HTTPException(404, "Document has no staged chunk set")
+    job_id = uuid.uuid4().hex
+    create_job(job_id, "qa", {"doc_id": doc_id,
+                              "pairs_per_chunk": req.pairs_per_chunk})
+    add_job_item(job_id, doc_id)
+    update_job(job_id, status="running", message="正在生成问答对")
+    background_tasks.add_task(run_qa_job, job_id, doc_id, req)
+    return {"job_id": job_id, "document_id": doc_id, "status": "queued"}
+
+
+def run_qa_job(job_id: str, doc_id: str, req: QARequest) -> None:
+    def job():
+        try:
+            result = split_service.refresh_qa(
+                job_id=job_id, doc_id=doc_id,
+                pairs_per_chunk=req.pairs_per_chunk, model=req.model)
+            update_job(job_id, status="completed",
+                       message=f"已生成 {result['pairs']} 对",
+                       result={"pairs": result["pairs"]})
+        except Exception as exc:
+            runtime.logger.exception("QA job failed job_id=%s", job_id)
+            update_job(job_id, status="failed", error=str(exc)[:2000])
+
+    split_pool.submit(job)
+
+
+@router.get("/api/split/documents/{doc_id}/qa")
+async def qa_pairs(doc_id: str, offset: int = 0, limit: int = 100):
+    from rag_workbench.services import qa
+    pairs = qa.load_pairs(doc_id)
+    offset = max(0, offset)
+    limit = max(1, min(limit, 500))
+    return {"total": len(pairs), "offset": offset, "limit": limit,
+            "pairs": pairs[offset:offset + limit]}
+
+
+@router.get("/api/split/documents/{doc_id}/qa.zip")
+async def qa_zip(doc_id: str):
+    from rag_workbench.services import qa
+    try:
+        payload = qa.build_zip(doc_id)
+    except Exception as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return Response(payload, media_type="application/zip",
+                    headers=zip_headers(f"{doc_id}-qa.zip"))
+
+
+@router.post("/api/split/estimate")
+async def estimate(req: dict):
+    """Cost preview: how many chunks and model calls a text of this size costs."""
+    text = str(req.get("text") or "")
+    chunker = str(req.get("chunker") or "fixed")
+    return split_service.estimate(
+        text, chunker=chunker, chunk_size=req.get("chunk_size"),
+        chunk_overlap=req.get("chunk_overlap"),
+        ai_options=req.get("ai_options"),
+        qa_pairs=int(req.get("qa_pairs") or 0))
+
+
+@router.get("/api/split/staging")
+async def staging_usage():
+    """Disk footprint of the staging area, for the overview page."""
+    return await asyncio.to_thread(staging.usage)

@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "simplerag"
+name = "rag-workbench"
 version = "0.2.0"
 description = "Single-user RAG workbench: conversion, indexing, retrieval and an MCP storage layer."
 readme = "README.md"
@@ -35,17 +35,17 @@ dev = [
 ]
 # LightRAG is deliberately NOT a dependency. It is a sibling checkout under the
 # project root (`LightRAG/`) imported at runtime by
-# `simplerag.services.lightrag_runtime`; the workbench only needs the `lightrag`
-# package, not its server entry point or web UI. See AGENTS.md.
+# `rag_workbench.services.lightrag_runtime`; the workbench only needs the
+# `lightrag` package, not its server entry point or web UI. See AGENTS.md.
 
 # The application package only. The storage layer (`rag-store`) is a separate
 # service with its own repository, `.env` and entry point; the workbench reaches
 # it over HTTP through the gateway.
 [tool.hatch.build.targets.wheel]
-packages = ["simplerag"]
+packages = ["rag_workbench"]
 
 [project.scripts]
-simplerag = "simplerag.api.app:main"
+rag-workbench = "rag_workbench.api.app:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

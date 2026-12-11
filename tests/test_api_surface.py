@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from simplerag.api.app import app
+from rag_workbench.api.app import app
 
 
 def endpoint_list() -> list[tuple[str, str]]:
@@ -117,7 +117,7 @@ def test_no_route_is_registered_twice() -> None:
     """
     from starlette.routing import Mount
 
-    from simplerag.api.app import app as application
+    from rag_workbench.api.app import app as application
 
     seen: list[tuple[str, str]] = []
 

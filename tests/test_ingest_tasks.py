@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from simplerag.core import usage_store
+from rag_workbench.core import usage_store
 
 
 @pytest.fixture()

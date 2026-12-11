@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from simplerag.parsing.document_parser import (blocks_to_markdown, build_document,
+from rag_workbench.parsing.document_parser import (blocks_to_markdown, build_document,
                                                chunk_provenance)
 
 
@@ -108,7 +108,7 @@ class RecordingGateway:
 
 @pytest.fixture()
 def gateway(monkeypatch) -> RecordingGateway:
-    from simplerag.clients import vector_store
+    from rag_workbench.clients import vector_store
     recorder = RecordingGateway()
     monkeypatch.setattr(vector_store, "storage_mode", lambda: "gateway")
     monkeypatch.setattr(vector_store, "_client", lambda: recorder)
@@ -116,7 +116,7 @@ def gateway(monkeypatch) -> RecordingGateway:
 
 
 def test_insert_chunks_sends_per_chunk_page_and_section(gateway, monkeypatch) -> None:
-    from simplerag.services import embedding
+    from rag_workbench.services import embedding
 
     monkeypatch.setattr(embedding, "storage_mode", lambda: "gateway")
     provenance = [{"page": 0, "section": "Overview"},
@@ -139,7 +139,7 @@ def test_insert_chunks_sends_per_chunk_page_and_section(gateway, monkeypatch) ->
 
 def test_insert_chunks_falls_back_to_the_first_heading_as_title(gateway, monkeypatch) -> None:
     """No explicit title: use the first section, not the file name."""
-    from simplerag.services import embedding
+    from rag_workbench.services import embedding
 
     monkeypatch.setattr(embedding, "storage_mode", lambda: "gateway")
 
@@ -154,7 +154,7 @@ def test_insert_chunks_falls_back_to_the_first_heading_as_title(gateway, monkeyp
 
 def test_insert_chunks_without_provenance_still_writes(gateway, monkeypatch) -> None:
     """Old callers must keep working: provenance is optional."""
-    from simplerag.services import embedding
+    from rag_workbench.services import embedding
 
     monkeypatch.setattr(embedding, "storage_mode", lambda: "gateway")
 
@@ -168,8 +168,8 @@ def test_insert_chunks_without_provenance_still_writes(gateway, monkeypatch) -> 
 
 def test_carry_over_provenance_matches_reindexed_chunks_by_text(monkeypatch) -> None:
     """Re-indexing keeps the page of an unchanged chunk and blanks a changed one."""
-    from simplerag.clients import vector_store
-    from simplerag.services import documents
+    from rag_workbench.clients import vector_store
+    from rag_workbench.services import documents
 
     monkeypatch.setattr(vector_store, "storage_mode", lambda: "gateway")
     monkeypatch.setattr(vector_store, "has_collection", lambda name: True)
@@ -187,8 +187,8 @@ def test_carry_over_provenance_matches_reindexed_chunks_by_text(monkeypatch) -> 
 
 def test_carry_over_provenance_is_skipped_in_direct_mode(monkeypatch) -> None:
     """Direct mode has its own read path; no gateway call is attempted."""
-    from simplerag.clients import vector_store
-    from simplerag.services import documents
+    from rag_workbench.clients import vector_store
+    from rag_workbench.services import documents
 
     def boom(*_args, **_kwargs):
         raise AssertionError("document_chunks must not be called in direct mode")

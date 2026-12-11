@@ -11,10 +11,10 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from simplerag.api.app import app
-from simplerag.api.routes import chat as chat_routes
-from simplerag.api.routes import graph as graph_routes
-from simplerag.services import lightrag_engine
+from rag_workbench.api.app import app
+from rag_workbench.api.routes import chat as chat_routes
+from rag_workbench.api.routes import graph as graph_routes
+from rag_workbench.services import lightrag_engine
 
 
 @pytest.fixture()

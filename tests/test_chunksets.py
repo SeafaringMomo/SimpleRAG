@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from simplerag.services import chunking, chunksets, documents, lightrag_ingest
+from rag_workbench.services import chunking, chunksets, documents, lightrag_ingest
 
 DOCUMENT = {
     "source": {"converter": "test"},
@@ -101,7 +101,7 @@ def fake_settings(monkeypatch):
         collection="native_coll")
     monkeypatch.setattr(documents, "settings", values)
 
-    from simplerag.services import engines
+    from rag_workbench.services import engines
     monkeypatch.setattr(engines, "settings", values)
     return values
 
@@ -209,10 +209,10 @@ def test_materialize_indexes_the_stored_slices(monkeypatch, fake_store, fake_set
 
     monkeypatch.setattr(documents, "insert_chunks", fake_insert)
     monkeypatch.setattr(documents, "ensure_collection", lambda *a, **k: False)
-    import simplerag.core.model_registry as registry_module
+    import rag_workbench.core.model_registry as registry_module
     monkeypatch.setattr(registry_module.registry, "embed",
                         lambda texts, model=None: [[0.1, 0.2] for _ in texts])
-    import simplerag.core.settings_store as store_module
+    import rag_workbench.core.settings_store as store_module
     monkeypatch.setattr(store_module, "milvus_client",
                         lambda: SimpleNamespace(load_collection=lambda *a, **k: None))
 
@@ -235,10 +235,10 @@ def test_materialize_does_not_reparse_the_original(monkeypatch, fake_store, fake
                         lambda *a, **k: pytest.fail("materialize must not parse"))
     monkeypatch.setattr(documents, "insert_chunks", lambda *a, **k: 1)
     monkeypatch.setattr(documents, "ensure_collection", lambda *a, **k: False)
-    import simplerag.core.model_registry as registry_module
+    import rag_workbench.core.model_registry as registry_module
     monkeypatch.setattr(registry_module.registry, "embed",
                         lambda texts, model=None: [[0.1, 0.2] for _ in texts])
-    import simplerag.core.settings_store as store_module
+    import rag_workbench.core.settings_store as store_module
     monkeypatch.setattr(store_module, "milvus_client",
                         lambda: SimpleNamespace(load_collection=lambda *a, **k: None))
 
@@ -268,7 +268,7 @@ def test_materialize_returns_the_row_to_chunked_on_failure(
     monkeypatch.setattr(documents, "connection", db)
     chunksets.save_chunkset(doc_id="d1", chunks=[chunking.Chunk(index=0, content="x")],
                             bucket="bucket1", text="x", manifest={})
-    import simplerag.core.model_registry as registry_module
+    import rag_workbench.core.model_registry as registry_module
     monkeypatch.setattr(registry_module.registry, "embed",
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("embed down")))
 
@@ -313,8 +313,8 @@ def test_the_materialize_route_maps_vectors_onto_skip_kg(monkeypatch) -> None:
     """
     from fastapi.testclient import TestClient
 
-    from simplerag.api.app import app
-    from simplerag.api.routes import documents as routes
+    from rag_workbench.api.app import app
+    from rag_workbench.api.routes import documents as routes
 
     seen: list[tuple] = []
     monkeypatch.setattr(routes, "materialize_document",
@@ -331,8 +331,8 @@ def test_the_materialize_route_maps_vectors_onto_skip_kg(monkeypatch) -> None:
 def test_the_materialize_route_maps_graph_onto_extraction(monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
-    from simplerag.api.app import app
-    from simplerag.api.routes import documents as routes
+    from rag_workbench.api.app import app
+    from rag_workbench.api.routes import documents as routes
 
     seen: list[tuple] = []
     monkeypatch.setattr(routes, "materialize_document",

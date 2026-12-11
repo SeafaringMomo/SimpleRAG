@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from simplerag.services import ai_chunking, chunking
+from rag_workbench.services import ai_chunking, chunking
 
 BODY = "\n\n".join(
     f"第{index}节 这里是一段主题明确的正文内容，用于测试语义切分的边界定位。"
@@ -30,7 +30,7 @@ def document(text: str = BODY) -> dict:
 
 def body_of(text: str = BODY) -> str:
     """The text the splitter actually sees (the same target the chunker uses)."""
-    from simplerag.parsing.document_parser import document_text
+    from rag_workbench.parsing.document_parser import document_text
     return document_text(document(text))
 
 
@@ -45,7 +45,7 @@ def fake_model(monkeypatch, payload_by_call):
         return SimpleNamespace(choices=[SimpleNamespace(
             message=SimpleNamespace(content=content))])
 
-    import simplerag.core.model_registry as registry_module
+    import rag_workbench.core.model_registry as registry_module
     monkeypatch.setattr(registry_module.registry, "chat", chat)
     return calls
 
@@ -165,7 +165,7 @@ def test_short_slices_are_merged_into_a_neighbour(monkeypatch) -> None:
 
 # ----------------------------------------------------------------- fallback
 def test_a_total_model_failure_falls_back_to_fixed_chunking(monkeypatch) -> None:
-    import simplerag.core.model_registry as registry_module
+    import rag_workbench.core.model_registry as registry_module
 
     def broken(*args, **kwargs):
         raise RuntimeError("model down")
@@ -183,7 +183,7 @@ def test_a_total_model_failure_falls_back_to_fixed_chunking(monkeypatch) -> None
 
 
 def test_failure_without_fallback_raises(monkeypatch) -> None:
-    import simplerag.core.model_registry as registry_module
+    import rag_workbench.core.model_registry as registry_module
 
     def broken(*args, **kwargs):
         raise RuntimeError("model down")
@@ -218,7 +218,7 @@ def test_chunk_document_routes_ai_to_the_semantic_splitter(monkeypatch) -> None:
         return [chunking.Chunk(index=0, content="x")]
 
     monkeypatch.setattr(ai_chunking, "chunk_semantic", fake_semantic)
-    from simplerag.services import chunking as chunking_module
+    from rag_workbench.services import chunking as chunking_module
     # `chunk_semantic` is imported lazily inside chunk_document; patch the module.
     chunks = chunking_module.chunk_document("lightrag", document(), method="ai",
                                             ai_options={"max_chars": 100})

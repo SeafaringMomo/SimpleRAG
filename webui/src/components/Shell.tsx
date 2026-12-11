@@ -36,7 +36,7 @@ export default function Shell() {
       <nav className="sidebar">
         <div className="brand">
           <span className="brand__mark">R</span>
-          <span>SimpleRAG</span>
+          <span>rag-workbench</span>
         </div>
         <NavLink to="/" end
                  className={({ isActive }) => `nav-link${isActive ? ' nav-link--active' : ''}`}>

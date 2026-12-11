@@ -1,4 +1,4 @@
-# SimpleRAG 重构设计方案
+# rag-workbench 重构设计方案
 
 > 状态：待评审
 > 日期：2026-12-10
@@ -16,7 +16,7 @@
 | 2 | LightRAG 前端界面合并进根项目，`LightRAG/` 只保留逻辑代码 | 用户确认 |
 | 3 | LightRAG 通过运行时路径直接导入，不再 editable 安装、不再有 `lightrag-server` | 用户确认 |
 | 4 | 「文档上传切分」与「文档入库」是两个独立页面 | 用户确认 |
-| 5 | 切分页取消 SimpleRAG 原生引擎，只用 LightRAG 的切分能力 | 用户确认 |
+| 5 | 切分页取消 rag-workbench 原生引擎，只用 LightRAG 的切分能力 | 用户确认 |
 | 6 | 切分方式：迅速切分（固定 token）/ AI 辅助切分，右侧齿轮跳转设置页 | 用户确认 |
 | 7 | 问答对为可勾选项，可快速设置数量，齿轮跳转设置页 | 用户确认 |
 | 8 | MinerU 为可勾选项，提供基础设置与解析包下载 | 用户确认 |
@@ -106,7 +106,7 @@ webui/                         新前端（提交源码，不提交产物）
       global.css
     messages.ts                中文文案集中管理
 
-simplerag/
+rag_workbench/
   services/
     lightrag_runtime.py        运行时导入 LightRAG
     lightrag_engine.py         引擎 + 引擎池
@@ -335,7 +335,7 @@ useQuery({
 
 ### 6.1 LightRAG 运行时
 
-新增 `simplerag/services/lightrag_runtime.py`：
+新增 `rag_workbench/services/lightrag_runtime.py`：
 
 ```python
 def ensure_importable() -> str:

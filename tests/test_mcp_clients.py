@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from simplerag.clients import gateway, object_store, vector_store
+from rag_workbench.clients import gateway, object_store, vector_store
 
 
 class FakeSession:
@@ -165,7 +165,7 @@ def test_object_download_decodes_base64(client, session) -> None:
 
 
 def test_remove_skips_empty_key(client, session) -> None:
-    from simplerag.core import object_store as facade
+    from rag_workbench.core import object_store as facade
     facade.remove_file("")
     assert session.calls == []
 
@@ -191,7 +191,7 @@ def test_gateway_url_honours_override(monkeypatch) -> None:
     """An explicit `RAG_STORE_PUBLIC_URL` wins over the host/port pair."""
     import dataclasses
 
-    from simplerag.config import settings
+    from rag_workbench.config import settings
 
     monkeypatch.setattr(gateway, "settings", dataclasses.replace(
         settings, gateway_url="http://proxy:9000/", gateway_host=""))
@@ -201,7 +201,7 @@ def test_gateway_url_honours_override(monkeypatch) -> None:
 def test_gateway_url_defaults_to_host_and_port(monkeypatch) -> None:
     import dataclasses
 
-    from simplerag.config import settings
+    from rag_workbench.config import settings
 
     monkeypatch.setattr(gateway, "settings", dataclasses.replace(
         settings, gateway_url="",

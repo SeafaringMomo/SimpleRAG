@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from simplerag.services import ingest
+from rag_workbench.services import ingest
 
 
 # -------------------------------------------------------------------- plans
@@ -243,7 +243,7 @@ def test_the_working_directory_separates_configurations() -> None:
 
 # ---------------------------------------------------------------- prechunk
 def test_a_prechunked_insert_registers_its_slices_by_text_hash() -> None:
-    from simplerag.services import lightrag_engine
+    from rag_workbench.services import lightrag_engine
 
     engine = lightrag_engine.LightRAGEngine.__new__(lightrag_engine.LightRAGEngine)
     engine._prechunk_lock = __import__("threading").Lock()
@@ -261,7 +261,7 @@ def test_a_prechunked_insert_registers_its_slices_by_text_hash() -> None:
 def test_a_different_text_falls_back_to_lightrags_chunker() -> None:
     import pytest as _pytest
     _pytest.importorskip("lightrag")
-    from simplerag.services import lightrag_engine
+    from rag_workbench.services import lightrag_engine
 
     engine = lightrag_engine.LightRAGEngine.__new__(lightrag_engine.LightRAGEngine)
     engine._prechunk_lock = __import__("threading").Lock()

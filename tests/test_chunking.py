@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from simplerag.services import chunking
+from rag_workbench.services import chunking
 
 DOCUMENT = {
     "source": {"converter": "test"},
@@ -101,7 +101,7 @@ def test_lightrag_rejects_limits_lightrag_itself_rejects() -> None:
 
 
 def test_lightrag_without_the_package_fails_loudly(monkeypatch) -> None:
-    from simplerag.services import lightrag_runtime
+    from rag_workbench.services import lightrag_runtime
 
     def refuse():
         raise lightrag_runtime.LightRAGRuntimeError("no lightrag")

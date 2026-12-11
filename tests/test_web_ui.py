@@ -13,8 +13,8 @@ import pytest
 
 from fastapi.testclient import TestClient
 
-from simplerag.api.app import app
-from simplerag.paths import WEB_DIR
+from rag_workbench.api.app import app
+from rag_workbench.paths import WEB_DIR
 
 IMPORT_RE = re.compile(r"""\bimport\s+(?:[^'"]*?\bfrom\s*)?['"](\.[^'"]+)['"]""")
 MODULE_ENTRY_RE = re.compile(r"window\.Workbench\.register\(\s*['\"]([^'\"]+)['\"]")
@@ -66,7 +66,7 @@ def test_the_root_serves_the_react_build_or_the_legacy_shell() -> None:
     what a fresh checkout gets. Both must answer 200 and return the entry document,
     never a JSON 404.
     """
-    from simplerag.paths import WEBUI_DIST
+    from rag_workbench.paths import WEBUI_DIST
     response = TestClient(app).get('/')
     assert response.status_code == 200
     assert 'text/html' in response.headers['content-type']
@@ -78,7 +78,7 @@ def test_the_root_serves_the_react_build_or_the_legacy_shell() -> None:
 
 def test_a_client_route_returns_the_react_shell_but_an_api_typo_stays_404() -> None:
     """Deep links belong to the client router; unknown API paths do not."""
-    from simplerag.paths import WEBUI_DIST
+    from rag_workbench.paths import WEBUI_DIST
     client = TestClient(app)
     if (WEBUI_DIST / 'index.html').is_file():
         deep_link = client.get('/settings/qa')
@@ -91,7 +91,7 @@ def test_a_client_route_returns_the_react_shell_but_an_api_typo_stays_404() -> N
 
 def test_config_reports_the_app_version_for_the_header() -> None:
     """/api/config feeds the header's version badge; without the key it shows '—'."""
-    from simplerag.api import runtime
+    from rag_workbench.api import runtime
     response = TestClient(app).get('/api/config')
     assert response.status_code == 200
     assert response.json()['version'] == runtime.APP_VERSION

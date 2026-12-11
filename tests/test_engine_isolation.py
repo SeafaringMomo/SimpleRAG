@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from simplerag.services import documents, engines, lightrag_ingest
+from rag_workbench.services import documents, engines, lightrag_ingest
 
 
 DOCUMENT = {"source": {"converter": "test"}, "metadata": {"page_count": 1},
@@ -50,10 +50,10 @@ def native_stubs(monkeypatch):
                         lambda *a, **k: calls["put_file"].append(a))
     monkeypatch.setattr(documents, "ensure_collection", lambda *a, **k: False)
     monkeypatch.setattr(documents, "insert_chunks", lambda *a, **k: calls["insert_chunks"].append(a) or 2)
-    import simplerag.core.model_registry as registry_module
+    import rag_workbench.core.model_registry as registry_module
     monkeypatch.setattr(registry_module.registry, "embed",
                         lambda texts, model=None: calls["embed"].append(texts) or [[0.1, 0.2] for _ in texts])
-    import simplerag.core.settings_store as store_module
+    import rag_workbench.core.settings_store as store_module
     monkeypatch.setattr(store_module, "milvus_client",
                         lambda: SimpleNamespace(load_collection=lambda *a, **k: None))
     return calls
@@ -256,7 +256,7 @@ def test_a_ready_document_of_the_other_engine_is_not_a_duplicate(
 # ------------------------------------------------- LightRAG chunker override
 def test_lightrag_chunker_override_is_scoped_and_restored() -> None:
     """A rebuild changes the chunker for one insert, then puts the old one back."""
-    from simplerag.services.lightrag_engine import LightRAGEngine
+    from rag_workbench.services.lightrag_engine import LightRAGEngine
 
     engine = object.__new__(LightRAGEngine)
     engine._rag = SimpleNamespace(addon_params={
@@ -272,7 +272,7 @@ def test_lightrag_chunker_override_is_scoped_and_restored() -> None:
 
 
 def test_lightrag_chunker_override_is_restored_after_a_failure() -> None:
-    from simplerag.services.lightrag_engine import LightRAGEngine
+    from rag_workbench.services.lightrag_engine import LightRAGEngine
 
     engine = object.__new__(LightRAGEngine)
     engine._rag = SimpleNamespace(addon_params={
@@ -289,7 +289,7 @@ def test_lightrag_chunker_override_is_restored_after_a_failure() -> None:
 # ------------------------------------------------------------- object store
 def test_object_facade_forwards_the_bucket(monkeypatch) -> None:
     """The bucket argument must reach the gateway, not be dropped on the floor."""
-    import simplerag.core.object_store as facade
+    import rag_workbench.core.object_store as facade
 
     seen: dict[str, object] = {}
     fake = SimpleNamespace(

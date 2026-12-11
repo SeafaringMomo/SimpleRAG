@@ -9,8 +9,8 @@
  */
 import { $, esc, loadConfig, engineInfo, toast, confirmDialog, fmt } from './core.js';
 
-const SESSIONS_KEY = 'simplerag.chat.sessions';
-const SETTINGS_KEY = 'simplerag.chat.settings';
+const SESSIONS_KEY = 'rag-workbench.chat.sessions';
+const SETTINGS_KEY = 'rag-workbench.chat.settings';
 const MAX_SESSIONS = 20;
 const MAX_MESSAGES = 200;
 const MAX_MESSAGE_CHARS = 30000;

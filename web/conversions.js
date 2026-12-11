@@ -102,7 +102,7 @@ function populateEngines() {
   const engines = (state.config && state.config.engines) || [];
   select.innerHTML = engines.length
     ? engines.map(engine => `<option value="${esc(engine.name)}">${esc(engine.label)}</option>`).join('')
-    : '<option value="native">SimpleRAG 原生切分</option>';
+    : '<option value="native">rag-workbench 原生切分</option>';
   select.value = (state.config && state.config.default_engine) || 'native';
   select.onchange = syncEngineFields;
   syncEngineFields();

@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-SimpleRAG is a single-user RAG workbench: it converts documents, indexes them,
+rag-workbench is a single-user RAG workbench: it converts documents, indexes them,
 and answers questions over them. There are two retrieval engines over the same
 source text — a **native** chunk store (chunk → embed → Milvus) and an optional
 **LightRAG** graph index (chunk → LLM entity/relation extraction → graph +
@@ -11,13 +11,13 @@ vectors).
 Storage (Milvus, MinIO) is reached through an **MCP gateway**, which is a
 separate service in its own repository (`rag-store`, checked out beside this one).
 This repository never imports that package: it holds only the client side
-(`simplerag/clients/`) and the connection settings.
+(`rag_workbench/clients/`) and the connection settings.
 
 ## Layout
 
 ```
 app.py                 thin launcher: re-exports the app so `uvicorn app:app` works
-simplerag/             the application package
+rag_workbench/         the application package
   config.py            environment settings (relative paths resolve against the project root)
   paths.py             PROJECT_ROOT / WEB_DIR / DATA_DIR / LOGS_DIR / ENV_FILE
   logging_config.py    logging setup
@@ -43,7 +43,7 @@ tests/
 LightRAG/              upstream checkout, imported from sys.path at runtime, git-ignored
 ```
 
-`pyproject.toml` packages only `simplerag` and declares only this app's entry
+`pyproject.toml` packages only `rag_workbench` and declares only this app's entry
 point. The storage gateway and its tests live in the sibling `rag-store`
 repository (its own `.env`, `pyproject.toml`, and `mcp-gateway` entry point).
 
@@ -55,7 +55,7 @@ The virtualenv is `.venv` in the project root. It has **no pip**; install with
 ```bash
 .venv/bin/python -m pytest tests -q          # full suite (~20 s)
 .venv/bin/python -m pytest tests/test_x.py   # one file
-.venv/bin/python -m uvicorn simplerag.api.app:app --reload   # dev server
+.venv/bin/python -m uvicorn rag_workbench.api.app:app --reload   # dev server
 .venv/bin/python app.py                       # same app, launcher path
 ```
 
@@ -82,13 +82,13 @@ upload; `direct` falls back to the Milvus / MinIO SDKs.
 
 ## Architecture notes
 
-**Two engines, one model layer.** `simplerag/services/lightrag_bridge.py` adapts
+**Two engines, one model layer.** `rag_workbench/services/lightrag_bridge.py` adapts
 the workbench `model_registry` to LightRAG's `llm_model_func` / `EmbeddingFunc`
 contracts, so model selection and token accounting stay single-sourced. LightRAG
 names its Milvus collections `<workspace>_<namespace>_<model>_<dim>d` and therefore
 never reads or writes the workbench's own collection.
 
-**Engines are exclusive, not layered.** `simplerag/services/engines.py` owns the
+**Engines are exclusive, not layered.** `rag_workbench/services/engines.py` owns the
 engine → storage map: `native` writes `MINIO_BUCKET` + `MILVUS_COLLECTION`,
 `lightrag` writes `MINIO_BUCKET_LIGHTRAG` + LightRAG's collections + Neo4j. Ingest,
 reindex and delete all branch on the `engine` column of the document row, and the
@@ -195,7 +195,7 @@ repository's `.env`.
 - English for code comments, log messages and commit messages. User-facing
   strings in the WebUI/API may be Chinese; `README.md` and `README.en.md` are
   both maintained.
-- `from simplerag...`-style absolute imports; never `agent_test.rag.*`.
+- `from rag_workbench...`-style absolute imports; never `agent_test.rag.*`.
 - Use `logging`, not `print`.
 - Async in the FastAPI layer; blocking storage calls go through
   `asyncio.to_thread` or the engine's own loop.
