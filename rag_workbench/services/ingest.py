@@ -238,8 +238,13 @@ def _write_targets(job_id: str, doc_id: str, chunks, text: str, manifest: dict,
     except Exception as exc:
         # Mark the step that was in flight; the item and the job summary are
         # `ingest_document`'s job, so the accounting stays in one place.
-        step("milvus", "failed", str(exc)[:300])
+        step("lightrag", "failed", str(exc)[:300])
         raise
+
+    # The progress callback only ever says `processing`; without this the
+    # LightRAG step spins forever in a job the summary already calls completed.
+    step("lightrag", "completed",
+         "LightRAG 向量已写入" if plan.skip_kg else "LightRAG 图谱与向量已写入")
 
     if plan.targets.milvus:
         step("milvus", "completed", f"已写入 {result.get('chunks', 0)} 个向量片段")

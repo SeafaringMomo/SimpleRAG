@@ -96,6 +96,8 @@ export interface TargetAvailability {
   available: boolean
   error?: string
   bucket?: string
+  /** Whether the bucket already exists; a first write creates it. */
+  bucket_ready?: boolean
   databases?: string[]
   database?: string
   workspace?: string

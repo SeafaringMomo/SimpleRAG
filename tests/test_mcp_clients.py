@@ -142,6 +142,16 @@ def test_has_collection_treats_missing_as_false(client, session) -> None:
     assert vector_store.has_collection("nope") is False
 
 
+def test_drop_collection_reports_a_missing_collection_as_not_dropped(client, session) -> None:
+    """Cleanup wants "no collection", which already holds — not an exception."""
+    session.result = {"collection": "c", "dropped": True}
+    assert vector_store.drop_collection("c")["dropped"] is True
+    assert session.calls[0] == ("collection_drop", {"collection": "c"})
+
+    session.error = "collection 'c' does not exist"
+    assert vector_store.drop_collection("c") == {"collection": "c", "dropped": False}
+
+
 def test_health_failure_is_reported_not_raised(client, session) -> None:
     session.error = "gateway down"
     payload = vector_store.health()
@@ -153,10 +163,31 @@ def test_health_failure_is_reported_not_raised(client, session) -> None:
 def test_small_object_upload_goes_inline(client, session) -> None:
     session.result = {"key": "k", "bucket": "b"}
     object_store.put_bytes("k", b"body", "text/plain", bucket_name="b")
-    name, args = session.calls[0]
-    assert name == "object_put"
+    names = [name for name, _ in session.calls]
+    # A write establishes its bucket first: the gateway no longer creates one as
+    # a side effect (rag-store `5350537`), so `bucket_ensure` precedes the put.
+    assert names[:2] == ["bucket_ensure", "object_put"]
+    name, args = session.calls[1]
     assert base64.b64decode(args["data"]) == b"body"
     assert args["encoding"] == "base64"
+
+
+def test_every_write_ensures_its_bucket(client, session) -> None:
+    """A bucket deleted between two writes must be recreated, not cached away."""
+    session.result = {"key": "k", "bucket": "b"}
+    for name in ("chunks.jsonl", "chunks.md", "text.txt", "manifest.json"):
+        object_store.put_bytes(name, b"x", "text/plain", bucket_name="ensure-each-b")
+    calls = [name for name, _ in session.calls]
+    assert calls.count("bucket_ensure") == 4
+    assert calls.count("object_put") == 4
+
+
+def test_an_ensure_failure_aborts_the_write(client, session) -> None:
+    """A missing bucket must surface before any bytes are sent."""
+    session.error = "bucket 'nope' does not exist"
+    with pytest.raises(gateway.GatewayToolError, match="does not exist"):
+        object_store.put_bytes("k", b"body", "text/plain", bucket_name="never-made")
+    assert [name for name, _ in session.calls] == ["bucket_ensure"]
 
 
 def test_object_download_decodes_base64(client, session) -> None:

@@ -133,6 +133,23 @@ def has_collection(collection: str) -> bool:
         raise
 
 
+def drop_collection(collection: str) -> dict:
+    """Remove a collection and everything in it.
+
+    An absent collection is not an error here: the caller is doing cleanup, and
+    the desired end state (no collection) already holds. Before the gateway grew
+    `collection_drop`, cleanup had to reach Milvus through the SDK; the old
+    `contains`-style semantics are preserved so callers need no special case.
+    """
+    try:
+        return _client().call("collection_drop", {"collection": collection})
+    except GatewayToolError as exc:
+        text = str(exc).lower()
+        if "not exist" in text or "not found" in text:
+            return {"collection": collection, "dropped": False}
+        raise
+
+
 def dimension_of(collection: str) -> int:
     info: Any = describe(collection)
     dimension = int((info or {}).get("dimension") or 0)

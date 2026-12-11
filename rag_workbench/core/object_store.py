@@ -49,6 +49,8 @@ def put_bytes(data: bytes, object_name: str, content_type: str,
               bucket: str | None = None) -> str:
     bucket = bucket or settings.minio_bucket
     if storage_mode() == "gateway":
+        # The gateway client ensures the target bucket before writing; the direct
+        # path below does the same through `ensure_bucket`.
         return _gateway().put_bytes(object_name, data, content_type, bucket)
     import io
     store = ensure_bucket(bucket)

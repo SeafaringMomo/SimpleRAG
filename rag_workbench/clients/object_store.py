@@ -50,10 +50,27 @@ def ensure_bucket(bucket_name: str | None = None) -> str:
     return payload.get("bucket") or bucket_name
 
 
+def _ensure_target_bucket(bucket_name: str) -> None:
+    """Create `bucket_name` before a write.
+
+    The gateway no longer creates a bucket as a side effect of a write: a typo in
+    `?bucket=` must not spawn one (rag-store `5350537`). The workbench writes two
+    buckets (the native one and the LightRAG one) and both can be absent on a
+    fresh deployment, so every write establishes its target first.
+
+    Deliberately not cached per process: a bucket removed between two writes
+    would otherwise stay in the cache and every later write would 404. One
+    extra local call per object is cheaper than that failure mode.
+    """
+    if bucket_name:
+        ensure_bucket(bucket_name)
+
+
 def put_bytes(object_name: str, payload: bytes, content_type: str,
               bucket_name: str | None = None) -> str:
     """Upload a body: inline when small, otherwise via a presigned PUT."""
     bucket_name = bucket_name or bucket()
+    _ensure_target_bucket(bucket_name)
     limit = _inline_limit()
     if len(payload) <= limit:
         _client().call("object_put", {

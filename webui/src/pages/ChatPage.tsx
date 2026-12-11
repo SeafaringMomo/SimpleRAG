@@ -7,12 +7,20 @@ import remarkGfm from 'remark-gfm'
 import rehypeSanitize from 'rehype-sanitize'
 import { post } from '../api/client'
 import { Card, Empty } from '../components/ui'
+/** One retrieved slice. Both engines fill `doc_name` + `content`; the older
+ * `file_path` / `source` / `text` spellings are still accepted so a cached
+ * response from an older build still renders. */
 interface Source {
-  text?: string
-  source?: string
+  doc_name?: string
+  content?: string
+  doc_id?: string
+  chunk_index?: number
+  score?: number | null
   chunk_id?: string
-  score?: number
+  reference_id?: string
   file_path?: string
+  source?: string
+  text?: string
 }
 
 interface Turn {
@@ -159,10 +167,14 @@ export default function ChatPage() {
                       {turn.sources.map((source, sourceIndex) => (
                         <li key={sourceIndex} style={{ marginBottom: 6 }}>
                           <span className="muted">
-                            {source.file_path || source.source || source.chunk_id || '—'}
+                            {source.doc_name || source.file_path || source.source
+                              || source.chunk_id || '—'}
+                            {source.chunk_index != null ? ` · 片段 ${source.chunk_index}` : ''}
                             {source.score != null ? ` · ${source.score.toFixed(3)}` : ''}
                           </span>
-                          {source.text && <div>{source.text.slice(0, 400)}</div>}
+                          {(source.content || source.text) && (
+                            <div>{(source.content || source.text)!.slice(0, 400)}</div>
+                          )}
                         </li>
                       ))}
                     </ol>

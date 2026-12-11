@@ -328,6 +328,78 @@ def test_an_archive_failure_marks_the_item_failed(monkeypatch, tmp_path) -> None
     assert "invalid characters" in items[-1]["error"]
 
 
+def test_a_failed_lightrag_write_marks_the_lightrag_step_failed(
+        monkeypatch, tmp_path) -> None:
+    """The in-flight step is `lightrag`, not `milvus`.
+
+    A LightRAG failure used to be recorded on `milvus`, leaving `lightrag` at
+    `processing` — which the UI renders as a spinner on a failed job. The step
+    that was actually running is the one that must carry the error.
+    """
+    steps: list[tuple] = []
+    monkeypatch.setattr(ingest, "update_job_item", lambda *a, **k: None)
+    monkeypatch.setattr(ingest, "record_job_step",
+                        lambda job_id, key, status, message="", doc_id="":
+                        steps.append((key, status)))
+    _stub_document(monkeypatch, tmp_path)
+
+    def explode(*_args, **_kwargs):
+        raise RuntimeError("LightRAG indexing failed: boom")
+
+    class FakePool:
+        def acquire(self, **_kwargs):
+            return object()
+
+    monkeypatch.setattr(ingest, "get_pool", lambda: FakePool())
+    monkeypatch.setattr(ingest, "put_bytes", lambda *a, **k: "k")
+    from rag_workbench.services import lightrag_ingest
+    monkeypatch.setattr(lightrag_ingest, "require_lightrag", lambda: None)
+    monkeypatch.setattr(lightrag_ingest, "index_document_lightrag", explode)
+
+    plan = ingest.plan(minio=True, milvus=True, neo4j=True)
+    with pytest.raises(RuntimeError):
+        ingest.ingest_document(job_id="j1", doc_id="d1", targets=plan.targets, plan=plan)
+
+    assert ("lightrag", "failed") in steps
+    assert ("milvus", "failed") not in steps
+
+
+def test_a_successful_lightrag_write_completes_every_step(
+        monkeypatch, tmp_path) -> None:
+    """No step may stay at `processing` once the document is indexed."""
+    steps: list[tuple] = []
+    monkeypatch.setattr(ingest, "update_job_item", lambda *a, **k: None)
+    monkeypatch.setattr(ingest, "record_job_step",
+                        lambda job_id, key, status, message="", doc_id="":
+                        steps.append((key, status)))
+    _stub_document(monkeypatch, tmp_path)
+
+    class FakePool:
+        def acquire(self, **_kwargs):
+            return object()
+
+    def fake_index(_doc_id, _name, _doc, **kwargs):
+        kwargs["progress"]("lightrag", "正在通过 LightRAG 抽取实体与关系")
+        return {"chunks": 1}
+
+    monkeypatch.setattr(ingest, "get_pool", lambda: FakePool())
+    monkeypatch.setattr(ingest, "put_bytes", lambda *a, **k: "k")
+    monkeypatch.setattr(ingest, "_mark_ready", lambda *a, **k: None)
+    from rag_workbench.services import lightrag_ingest
+    monkeypatch.setattr(lightrag_ingest, "require_lightrag", lambda: None)
+    monkeypatch.setattr(lightrag_ingest, "index_document_lightrag", fake_index)
+
+    plan = ingest.plan(minio=True, milvus=True, neo4j=True)
+    ingest.ingest_document(job_id="j1", doc_id="d1", targets=plan.targets, plan=plan)
+
+    final = {}
+    for key, status in steps:
+        final[key] = status
+    assert final == {"staging": "completed", "minio": "completed",
+                     "milvus": "completed", "neo4j": "completed",
+                     "lightrag": "completed"}
+
+
 def test_the_chunker_callback_is_not_a_bound_method() -> None:
     """LightRAG deep-copies every constructor field via `asdict(self)`.
 

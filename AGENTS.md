@@ -146,10 +146,20 @@ owns the pool, and `lightrag_engine.get_engine()` delegates to
 the pool. The pool key uses `Targets.resolved_*`, so an unsanitised
 `MILVUS_DATABASE` (e.g. `apptest-database`) cannot yield two engines.
 
-**Object keys are encoded, not refused.** The gateway accepts only
-`[A-Za-z0-9._/-]` keys; `core/object_keys.py` is the one place that turns a
-user filename into a legal, reversible key (base64url behind `u_` when the name
-is not already safe). Never build `documents/<id>/<name>` by hand.
+**Object keys are the user's name.** The gateway follows S3 rules (rag-store
+`174c99a`), so `core/object_keys.py` keeps the filename verbatim — no encoding,
+and the MinIO console shows what was uploaded. It owns the two constraints that
+remain: the leaf cannot escape `documents/<doc_id>/`, and it is trimmed to
+MinIO's 255-**byte** per-segment ceiling (which the gateway does not check; it
+reports the overrun as "unsupported characters"). A key is not a URL — MCP
+passes it verbatim, so percent-encoding here would store `%E6%8A%A5…` literally.
+Never build `documents/<id>/<name>` by hand.
+
+**A write establishes its bucket.** The gateway stopped creating buckets as a
+side effect of a write (`5350537`), so `clients/object_store.py` calls
+`bucket_ensure` before every put. Not cached per process: a bucket removed
+between two writes would otherwise stay in the cache and every later write
+would 404.
 
 **Storage crosses a process boundary.** The gateway serves bearer tokens and an
 unencrypted consent form, so remote access needs a TLS-terminating reverse proxy

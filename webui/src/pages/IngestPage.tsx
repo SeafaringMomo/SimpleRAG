@@ -97,7 +97,9 @@ export default function IngestPage() {
           </label>
           <p className="field__hint">
             {available?.minio.available
-              ? `当前可用：${available.minio.bucket ?? '—'}`
+              ? (available.minio.bucket_ready === false
+                  ? `首次写入时自动创建：${available.minio.bucket ?? '—'}`
+                  : `当前可用：${available.minio.bucket ?? '—'}`)
               : '网关不可用，可稍后重试或改用 direct 模式。'}
           </p>
         </Card>

@@ -214,6 +214,22 @@ def test_the_target_report_names_the_resolved_collection(client, monkeypatch) ->
     assert "profiles" in body
 
 
+def test_the_target_report_surfaces_a_bucket_not_created_yet(client, monkeypatch) -> None:
+    """A first write creates the bucket, so the report says so instead of failing."""
+    monkeypatch.setattr(ingest_routes, "_milvus_client", lambda: None)
+    from rag_workbench.clients import object_store as gateway_store
+    from rag_workbench.core import object_store as core_object_store
+
+    monkeypatch.setattr(core_object_store, "storage_mode", lambda: "gateway")
+    monkeypatch.setattr(gateway_store, "health",
+                        lambda: {"status": "connected", "bucket_ready": False})
+
+    body = client.get("/api/ingest/targets").json()
+
+    assert body["minio"]["available"] is True
+    assert body["minio"]["bucket_ready"] is False
+
+
 # ----------------------------------------------------------------- settings
 def test_settings_groups_are_listed_with_resolved_values(client, monkeypatch) -> None:
     monkeypatch.setattr(settings_routes, "get_setting",

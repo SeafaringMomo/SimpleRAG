@@ -72,6 +72,7 @@ async def targets():
 
     minio_available = True
     minio_error = ""
+    minio_ready = True
     try:
         from rag_workbench.core.object_store import storage_mode
         if storage_mode() == "gateway":
@@ -79,6 +80,11 @@ async def targets():
             health = gateway_store.health()
             minio_available = health.get("status") == "connected"
             minio_error = health.get("error") or ""
+            # `bucket_ready` is the gateway's read-only check of its *configured*
+            # bucket. A write establishes the target itself (`put_bytes` ensures
+            # it), so an absent bucket is not an error — it is a first-write fact
+            # worth showing rather than hiding.
+            minio_ready = health.get("bucket_ready", True) is not False
     except Exception as exc:  # the gateway being down is an expected state
         minio_available = False
         minio_error = str(exc)[:200]
@@ -97,7 +103,7 @@ async def targets():
     resolved_collection = engines.lightrag_collection("chunks")
     return {
         "minio": {"available": minio_available, "error": minio_error,
-                  "bucket": engines.lightrag_bucket()},
+                  "bucket": engines.lightrag_bucket(), "bucket_ready": minio_ready},
         "milvus": {"available": True,
                    "databases": databases,
                    "database": settings.milvus_database,
