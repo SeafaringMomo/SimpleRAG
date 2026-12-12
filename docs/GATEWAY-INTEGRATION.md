@@ -133,28 +133,29 @@ GatewayToolError    # 工具执行了，返回 isError=true（可预期的业务
 
 | 工作台键 | 默认 | 网关侧对应键 | 不一致的后果 |
 |---|---|---|---|
-| `RAG_STORE_PUBLIC_URL`（或 `RAG_STORE_GATEWAY_HOST`/`_PORT`） | 空 → `http://127.0.0.1:8765` | `RAG_STORE_PUBLIC_URL` / `RAG_STORE_GATEWAY_HOST`/`_PORT` | 连不上或连到别的实例。**注意网关 `.env` 里端口是 1578、PUBLIC_URL 还是另一个网卡地址**，工作台默认的 8765 对不上 |
+| `RAG_STORE_PUBLIC_URL`（或 `RAG_STORE_GATEWAY_HOST`/`_PORT`） | 空 → `http://127.0.0.1:8765` | `RAG_STORE_PUBLIC_URL` / `RAG_STORE_GATEWAY_HOST`/`_PORT` | 连不上或连到别的实例；端口必须等于网关 `.env` 的 `RAG_STORE_GATEWAY_PORT` |
 | `RAG_STORE_AUTH_MODE` | `dev` | `RAG_STORE_AUTH_MODE` | `dev` 对 `oauth`：工作台直接抛 `GatewayAuthError` |
 | `RAG_STORE_DEV_TOKEN` | `dev-token` | `RAG_STORE_DEV_TOKEN` | 401，会话建不起来 |
 | `RAG_STORE_MAX_INLINE_KB` | `1024` | `RAG_STORE_MAX_INLINE_KB` | 两边不一致时，工作台可能在内联上限之上仍走 `object_put`，网关回“请用 presign_put”，这次写入失败（不会自动重试） |
 | `RAG_STORE_STORAGE_MODE` | `gateway` | —（工作台自己的开关） | 设为 `direct` 后网关不再参与 |
 
-本机工作台 `.env` 里**没有任何 `RAG_STORE_*` 键**，所以全部取默认值：连
-`127.0.0.1:8765`、`dev` 认证、token `dev-token`（占位默认值）、内联上限 1 MiB。
-而网关 `.env` 用的是 **1578 端口**，`RAG_STORE_DEV_TOKEN` 也不是 `dev-token`
-（实机验证：用 `dev-token` 调 `/mcp/object` 得到 401，用网关 `.env` 里的那个
-token 得到 200）。
+网关与工作台之间有三个值必须对齐：端口、`RAG_STORE_DEV_TOKEN`，以及网关启动时的
+`RAG_STORE_MCP_ENABLED`。三者任一不对，表现都是同一句
+“could not open an MCP session”，但原因不同：
 
-结论：**直接起工作台连不上这台网关**，必须让这组值对齐，例如：
+| 不对的值 | 网关侧表现 |
+|---|---|
+| 端口 | 连接被拒（该端口上没有任何进程） |
+| token | HTTP 401，握手失败 |
+| `RAG_STORE_MCP_ENABLED=false` | `/mcp/*` 未挂载，HTTP 404 |
 
-```bash
-RAG_STORE_PUBLIC_URL=http://127.0.0.1:1578 \
-RAG_STORE_DEV_TOKEN="$(grep ^RAG_STORE_DEV_TOKEN= ../rag-store/.env | cut -d= -f2-)" \
-  .venv/bin/python app.py
-```
+工作台把这组值放在自己的 `.env`「存储网关」段（`RAG_STORE_*`，与网关同名；
+`.env` 不入库，模板见 `.env.example`）。会话建立失败时，gateway 客户端会展开
+anyio 任务组包出来的 `ExceptionGroup`，把真正的叶子原因（连接被拒 / 401 / 404）
+写进错误消息，而不是只留一句 `unhandled errors in a TaskGroup`。
 
-（或把这两项写进工作台 `.env`；`.env` 不入库。）端口或 token 不一致时，表现与
-“网关没启动”完全一样——都是 MCP 会话建立失败，这是最容易踩的部署问题。
+启动顺序固定：先在 `rag-store` 仓库执行
+`RAG_STORE_MCP_ENABLED=true .venv/bin/python -m rag_store.gateway.main`，再起工作台。
 
 ---
 

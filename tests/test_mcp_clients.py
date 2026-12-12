@@ -238,3 +238,22 @@ def test_gateway_url_defaults_to_host_and_port(monkeypatch) -> None:
         settings, gateway_url="",
         gateway_host="10.0.0.5", gateway_port=1578))
     assert gateway.gateway_url("object") == "http://10.0.0.5:1578/mcp/object"
+
+
+# ------------------------------------------------------------ error surfacing
+def test_a_transport_exception_group_is_reported_by_its_cause() -> None:
+    """The SDK's handshake runs in a task group, so the real cause is nested.
+
+    A refused connection reads `unhandled errors in a TaskGroup (1
+    sub-exception)`, which misdirects the operator to the token instead of the
+    port; the client must surface the leaf.
+    """
+    nested = ExceptionGroup("outer", [
+        ConnectionRefusedError(111, "Connection refused"),
+        ExceptionGroup("inner", [RuntimeError("handshake failed")]),
+    ])
+    described = gateway._describe_session_error(nested)
+
+    assert "Connection refused" in described
+    assert "handshake failed" in described
+    assert "TaskGroup" not in described

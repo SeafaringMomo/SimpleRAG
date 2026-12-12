@@ -135,7 +135,10 @@ class GatewayClient:
                 asyncio.run_coroutine_threadsafe(open_session(), loop)
                 .result(self.timeout))
         except Exception as exc:
-            raise GatewayError(f"could not open an MCP session to {self.url}: {exc}") from exc
+            raise GatewayError(
+                f"could not open an MCP session to {self.url}: "
+                f"{_describe_session_error(exc)} (is the gateway running on this "
+                f"port, and does RAG_STORE_DEV_TOKEN match its .env?)") from exc
         return self._session
 
     def close(self) -> None:
@@ -198,6 +201,30 @@ class GatewayClient:
                     cm.__aexit__(None, None, None), self._loop).result(self.timeout)
             except Exception:
                 logger.debug("MCP session reset failed", exc_info=True)
+
+
+def _describe_session_error(exc: BaseException) -> str:
+    """Unwrap the exception group the SDK's transport raises.
+
+    `streamable_http_client` runs the handshake inside an anyio task group, so a
+    refused connection, a 401 or a bad handshake all arrive as
+    `ExceptionGroup("unhandled errors in a TaskGroup", [...])` — a message that
+    says nothing about the cause. The leaves are the useful part.
+    """
+    seen: list[str] = []
+
+    def walk(error: BaseException) -> None:
+        nested = getattr(error, "exceptions", None)
+        if nested:
+            for inner in nested:
+                walk(inner)
+            return
+        text = str(error) or type(error).__name__
+        if text not in seen:
+            seen.append(text)
+
+    walk(exc)
+    return "; ".join(seen) or repr(exc)
 
 
 def _result_text(result: Any) -> str:
