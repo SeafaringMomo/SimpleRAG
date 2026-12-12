@@ -16,6 +16,7 @@ import logging
 from typing import Callable
 
 from rag_workbench.config import settings
+from rag_workbench.core import runtime_settings
 from rag_workbench.parsing.document_parser import document_text
 from rag_workbench.services import lightrag_engine, lightrag_runtime
 
@@ -65,10 +66,10 @@ def index_document_lightrag(doc_id: str, filename: str, document: dict,
         logger.info("LightRAG ingest doc_id=%s step=%s %s", doc_id, step, message)
 
     engine = engine or lightrag_engine.get_engine()
-    token_size = int(chunk_token_size or settings.lightrag_chunk_token_size)
+    token_size = int(chunk_token_size or runtime_settings.chunk_token_size())
     overlap = int(chunk_overlap_token_size
                   if chunk_overlap_token_size is not None
-                  else settings.lightrag_chunk_overlap_token_size)
+                  else runtime_settings.chunk_overlap_token_size())
     try:
         if skip_kg:
             report("lightrag", f"正在写入 LightRAG 向量（跳过图谱抽取，{len(text)} 字符）")
@@ -132,7 +133,7 @@ def engine_settings() -> dict:
                             namespace, model=settings.embedding_model,
                             dim=settings.embedding_dimension or None)
                         for namespace in ("chunks", "entities", "relationships")},
-        "chunk_token_size": settings.lightrag_chunk_token_size,
-        "chunk_overlap_token_size": settings.lightrag_chunk_overlap_token_size,
+        "chunk_token_size": runtime_settings.chunk_token_size(),
+        "chunk_overlap_token_size": runtime_settings.chunk_overlap_token_size(),
         "working_dir": str(lightrag_engine.lightrag_working_dir()),
     }

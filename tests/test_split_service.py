@@ -83,8 +83,8 @@ def env(tmp_path, monkeypatch):
 
     from rag_workbench.services import documents as documents_service
     monkeypatch.setattr(documents_service, "parse_document",
-                        lambda path, filename, raw, progress=None, force_mineru=False:
-                        DOCUMENT)
+                        lambda path, filename, raw, progress=None,
+                        force_mineru=False, mineru_options=None: DOCUMENT)
 
     db = FakeConnection()
     monkeypatch.setattr(split, "connection", db)
@@ -183,7 +183,7 @@ def test_mineru_is_used_only_when_the_box_is_ticked(env, monkeypatch) -> None:
     calls: list[bool] = []
     monkeypatch.setattr(documents_service, "parse_document",
                         lambda path, filename, raw, progress=None,
-                        force_mineru=False:
+                        force_mineru=False, mineru_options=None:
                         calls.append(force_mineru) or DOCUMENT)
 
     run_split(env, use_mineru=False)

@@ -171,6 +171,12 @@ def test_a_total_model_failure_falls_back_to_fixed_chunking(monkeypatch) -> None
         raise RuntimeError("model down")
 
     monkeypatch.setattr(registry_module.registry, "chat", broken)
+    # A fallback split reads the fixed chunker's limits from the settings
+    # resolver; stub it so this test does not touch the developer's database.
+    monkeypatch.setattr(ai_chunking.runtime_settings, "chunk_token_size",
+                        lambda: 120)
+    monkeypatch.setattr(ai_chunking.runtime_settings, "chunk_overlap_token_size",
+                        lambda: 10)
     monkeypatch.setattr(ai_chunking, "_fixed",
                         lambda doc, engine: [chunking.Chunk(index=0, content="固定切片")])
 

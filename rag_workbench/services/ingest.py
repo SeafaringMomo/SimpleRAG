@@ -33,6 +33,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from rag_workbench.config import settings
+from rag_workbench.core import runtime_settings
 from rag_workbench.core.object_keys import chunkset_key, document_key
 from rag_workbench.core.object_store import put_bytes
 from rag_workbench.core.usage_store import connection, record_job_step, update_job_item
@@ -228,7 +229,7 @@ def _write_targets(job_id: str, doc_id: str, chunks, text: str, manifest: dict,
             doc_id, manifest.get("filename") or doc_id,
             {"markdown": text, "pages": []},
             chunk_token_size=int(manifest.get("chunk_size")
-                                 or settings.lightrag_chunk_token_size),
+                                 or runtime_settings.chunk_token_size()),
             chunk_overlap_token_size=int(manifest.get("chunk_overlap") or 0),
             skip_kg=plan.skip_kg,
             engine=engine,

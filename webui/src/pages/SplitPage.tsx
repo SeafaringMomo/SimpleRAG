@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import {
   createSplitJob, downloadChunks, downloadParse, downloadQa, fetchConfig,
-  fetchJobs,
+  fetchJobs, fetchSettingGroup,
 } from '../api/endpoints'
 import type { Chunker } from '../api/types'
 import { useAppStore } from '../store'
@@ -37,6 +37,12 @@ export default function SplitPage() {
   const [chunkSize, setChunkSize] = useState('200')
   const [overlap, setOverlap] = useState('40')
   const [useMineru, setUseMineru] = useState(false)
+  // Inline overrides shown once a box is ticked. `null` means "follow the
+  // settings page", which is the server's default for an absent form field.
+  const [mineruBackend, setMineruBackend] = useState<string | null>(null)
+  const [mineruFallback, setMineruFallback] = useState<boolean | null>(null)
+  const [aiModel, setAiModel] = useState<string | null>(null)
+  const [aiFallbackFixed, setAiFallbackFixed] = useState<boolean | null>(null)
   const [qaEnabled, setQaEnabled] = useState(false)
   const [qaPairs, setQaPairs] = useState('3')
   const [dragging, setDragging] = useState(false)
@@ -44,6 +50,16 @@ export default function SplitPage() {
   const inputRef = useRef<HTMLInputElement>(null)
 
   const mineruAvailable = config.data?.mineru_configured ?? false
+  const aiSettings = useQuery({
+    queryKey: ['settings', 'ai-chunking'],
+    queryFn: () => fetchSettingGroup('ai-chunking'),
+  })
+  const mineruSettings = useQuery({
+    queryKey: ['settings', 'mineru'],
+    queryFn: () => fetchSettingGroup('mineru'),
+  })
+  const chatModels = (config.data?.models ?? [])
+    .filter(model => model.api_style.toLowerCase() === 'chat')
   const extensions = config.data?.mineru_extensions ?? []
   const extension = useMemo(
     () => (file?.name.split('.').pop() || '').toLowerCase(), [file])
@@ -54,12 +70,20 @@ export default function SplitPage() {
   const submit = useMutation({
     mutationFn: () => {
       if (!file) throw new Error('请先选择文件')
+      const mineruOn = useMineru && mineruSupports
       return createSplitJob({
         file,
         chunker: mode,
         chunkSize: mode === 'fixed' ? Number(chunkSize) : null,
         chunkOverlap: mode === 'fixed' ? Number(overlap) : null,
-        useMineru: useMineru && mineruSupports,
+        // Only an explicit inline choice is sent; an untouched control must
+        // leave the stored setting (and its model) in charge.
+        aiOptions: mode === 'ai' && aiModel ? { model: aiModel } : undefined,
+        aiFallbackFixed: mode === 'ai' && aiFallbackFixed !== null
+          ? aiFallbackFixed : undefined,
+        useMineru: mineruOn,
+        mineruBackend: mineruOn && mineruBackend ? mineruBackend : undefined,
+        mineruFallback: mineruOn && mineruFallback !== null ? mineruFallback : undefined,
         qaPairs: qaEnabled ? Number(qaPairs) : 0,
       })
     },
@@ -169,11 +193,37 @@ export default function SplitPage() {
               </p>
             </div>
           ) : (
-            <p className="field__hint">
-              由大模型识别语义断点：模型只返回原文中的短锚点，服务端在原文中定位后切开，
-              因此生成内容不会进入索引。窗口大小、单片上限与并发数见
-              <Link to="/settings/ai-chunking"> AI 切分设置</Link>。
-            </p>
+            <div className="stack" style={{ gap: 10 }}>
+              <p className="field__hint">
+                由大模型识别语义断点：模型只返回原文中的短锚点，服务端在原文中定位后切开，
+                因此生成内容不会进入索引。窗口大小、单片上限与并发数见
+                <Link to="/settings/ai-chunking"> AI 切分设置</Link>。
+              </p>
+              <label className="field">
+                <span className="field__label">切分模型</span>
+                <select className="select"
+                        value={aiModel ?? String(aiSettings.data?.values.model ?? '')}
+                        onChange={event => setAiModel(event.target.value)}>
+                  <option value="">
+                    跟随设置页（{String(aiSettings.data?.values.model ?? '默认对话模型')}）
+                  </option>
+                  {chatModels.map(model => (
+                    <option key={model.name} value={model.name}>{model.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="checkbox">
+                <input type="checkbox"
+                       checked={aiFallbackFixed ?? Boolean(aiSettings.data?.values.fallback_fixed)}
+                       onChange={event => setAiFallbackFixed(event.target.checked)} />
+                <span className="checkbox__body">
+                  <span className="checkbox__title">失败时回退为迅速切分</span>
+                  <span className="checkbox__hint">
+                    模型调用整体失败时改用固定 token 切分，并在 manifest 中记录回退。
+                  </span>
+                </span>
+              </label>
+            </div>
           )}
 
           <div className="divider" />
@@ -220,10 +270,39 @@ export default function SplitPage() {
                 </span>
               </span>
             </label>
+            {(useMineru && mineruSupports) && (
+              <div className="grid grid--2">
+                <label className="field">
+                  <span className="field__label">后端</span>
+                  <select className="select"
+                          value={mineruBackend
+                            ?? String(mineruSettings.data?.values.backend ?? '')}
+                          onChange={event => setMineruBackend(event.target.value)}>
+                    <option value="">跟随设置页</option>
+                    <option value="pipeline">pipeline</option>
+                    <option value="vlm">vlm</option>
+                  </select>
+                </label>
+                <label className="checkbox" style={{ alignSelf: 'end' }}>
+                  <input type="checkbox"
+                         checked={mineruFallback
+                           ?? Boolean(mineruSettings.data?.values.fallback)}
+                         onChange={event => setMineruFallback(event.target.checked)} />
+                  <span className="checkbox__body">
+                    <span className="checkbox__title">失败时回退本地解析</span>
+                    <span className="checkbox__hint">
+                      MinerU 不可用时改用本地 MarkItDown。
+                    </span>
+                  </span>
+                </label>
+              </div>
+            )}
             <div className="row">
-              <Link className="btn" to="/settings/mineru">
-                <Settings2 size={14} /> MinerU 设置
-              </Link>
+              {(useMineru && mineruSupports) && (
+                <Link className="btn" to="/settings/mineru">
+                  <Settings2 size={14} /> MinerU 高级设置
+                </Link>
+              )}
               {activeDocId && (
                 <button className="btn" onClick={() => downloadParse(activeDocId)}
                         title="下载最近一次切分文档的 MinerU 解析产物">

@@ -1,16 +1,15 @@
 /** One function per endpoint; components never build URLs themselves. */
 import { del, download, get, post, postForm, put } from './client'
 import type {
-  AppConfig, ChunkSet, Chunker, DocumentRow, EstimateResponse, HealthReport,
-  IngestJobResponse, IngestRequest, IngestTargetsReport, Job, QAPairs,
-  SettingsGroup, SettingsGroups, StagingUsage, StorageProbeResult,
-  StorageSettings,
+  AppConfig, ChunkSet, Chunker, Conversion, ConversionList, DocumentRow,
+  EstimateResponse, HealthReport, IngestJobResponse, IngestRequest,
+  IngestTargetsReport, Job, QAPairs, SettingsGroup, SettingsGroups,
+  StorageProbeResult, StorageSettings,
 } from './types'
 
 // ------------------------------------------------------------------- config
 export const fetchConfig = () => get<AppConfig>('/api/config')
 export const fetchDocuments = () => get<DocumentRow[]>('/api/documents')
-export const fetchStaging = () => get<StagingUsage>('/api/split/staging')
 
 // ------------------------------------------------- models, health, storage
 export const saveModelSelection = (chatModel: string, embeddingModel: string) =>
@@ -45,6 +44,12 @@ export interface SplitForm {
     min_chars?: number | null
   }
   useMineru: boolean
+  /** Inline choices shown once the MinerU box is ticked; absent = settings page. */
+  mineruBackend?: string
+  mineruParseMethod?: string
+  mineruFallback?: boolean
+  /** AI-mode fallback choice; absent = the settings page. The model is `aiOptions.model`. */
+  aiFallbackFixed?: boolean
   qaPairs: number
   qaModel?: string
 }
@@ -72,6 +77,14 @@ export function createSplitJob(form: SplitForm): Promise<{
     data.append('ai_min_chars', String(form.aiOptions.min_chars))
   }
   data.append('use_mineru', form.useMineru ? 'true' : 'false')
+  if (form.mineruBackend) data.append('mineru_backend', form.mineruBackend)
+  if (form.mineruParseMethod) data.append('mineru_parse_method', form.mineruParseMethod)
+  if (form.mineruFallback !== undefined) {
+    data.append('mineru_fallback', form.mineruFallback ? 'true' : 'false')
+  }
+  if (form.aiFallbackFixed !== undefined) {
+    data.append('ai_fallback_fixed', form.aiFallbackFixed ? 'true' : 'false')
+  }
   data.append('qa_pairs', String(form.qaPairs))
   if (form.qaModel) data.append('qa_model', form.qaModel)
   return postForm('/api/split/jobs', data)
@@ -143,3 +156,23 @@ export const saveSettingGroup = (group: SettingsGroup, values: Record<string, un
     { values })
 export const resetSettingGroup = (group: SettingsGroup) =>
   del<{ group: string; values: Record<string, unknown> }>(`/api/settings/${group}`)
+
+// ------------------------------------------------------------- conversions
+/** The list route wraps the rows; `items` is what the page renders. */
+export const fetchConversions = (limit = 50) =>
+  get<ConversionList>(`/api/conversions?limit=${limit}`)
+export const fetchConversion = (conversionId: string) =>
+  get<Conversion>(`/api/conversions/${conversionId}`)
+export const uploadConversions = (files: File[]) => {
+  const data = new FormData()
+  for (const file of files) data.append('files', file)
+  return postForm<{
+    batch_id: string
+    items: { id: string; filename: string }[]
+    rejected: { filename: string; error: string }[]
+  }>('/api/conversions', data)
+}
+export const retryConversion = (conversionId: string) =>
+  post<{ id: string; status: string }>(`/api/conversions/${conversionId}/retry`)
+export const deleteConversion = (conversionId: string) =>
+  del<{ success: boolean; id: string }>(`/api/conversions/${conversionId}`)

@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from rag_workbench.config import settings
+from rag_workbench.core import runtime_settings
 from rag_workbench.services import staging
 from rag_workbench.services.chunking import Chunk
 
@@ -83,8 +84,9 @@ def generate_for_document(doc_id: str, *, pairs_per_chunk: int | None = None,
     name = filename or manifest.get("filename") or ""
     # `0` is a meaningful request ("generate none"), so it must not be folded
     # into the default by `or`.
-    target = settings.qa_pairs_per_chunk if pairs_per_chunk is None else int(pairs_per_chunk)
-    target = max(0, min(int(target), settings.qa_max_pairs_per_chunk))
+    target = (runtime_settings.qa_pairs_per_chunk()
+              if pairs_per_chunk is None else int(pairs_per_chunk))
+    target = max(0, min(int(target), runtime_settings.qa_max_pairs_per_chunk()))
     if target == 0:
         return QARun(pairs=[])
 
@@ -107,7 +109,7 @@ def generate_for_document(doc_id: str, *, pairs_per_chunk: int | None = None,
         content = response.choices[0].message.content or ""
         return chunk.index, parse_pairs(content, limit=pair_limit[chunk.index])
 
-    worker_count = max(1, int(workers or settings.qa_workers))
+    worker_count = max(1, int(workers or runtime_settings.qa_workers()))
     results: dict[int, list[dict]] = {}
     if worker_count == 1 or len(slices) == 1:
         for chunk in slices:
@@ -308,4 +310,4 @@ def _csv(pairs: list[dict]) -> str:
 
 
 def _model_name(model: str | None) -> str:
-    return model or settings.qa_model or settings.chat_model
+    return model or runtime_settings.qa_model() or settings.chat_model

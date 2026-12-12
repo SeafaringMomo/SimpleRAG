@@ -155,11 +155,17 @@ def set_settings(values: dict[str, str]) -> None:
     with connection() as db:
         db.executemany("INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
                        [(key, value, now) for key, value in values.items()])
+    # `runtime_settings` caches its reads; without this a saved value would not
+    # take effect until the process restarted, which is the bug it fixed.
+    from rag_workbench.core import runtime_settings
+    runtime_settings.invalidate()
 
 
 def delete_settings(keys: list[str]) -> None:
     with connection() as db:
         db.executemany("DELETE FROM app_settings WHERE key=?", [(key,) for key in keys])
+    from rag_workbench.core import runtime_settings
+    runtime_settings.invalidate()
 
 
 def selected_models() -> tuple[str, str]:

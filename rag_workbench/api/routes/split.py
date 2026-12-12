@@ -72,7 +72,11 @@ async def create_split_job(
     ai_window_chars: int | None = Form(None),
     ai_max_chars: int | None = Form(None),
     ai_min_chars: int | None = Form(None),
+    ai_fallback_fixed: bool | None = Form(None),
     use_mineru: bool = Form(False),
+    mineru_backend: str = Form(""),
+    mineru_parse_method: str = Form(""),
+    mineru_fallback: bool | None = Form(None),
     qa_pairs: int = Form(0, ge=0, le=20),
     qa_model: str = Form(""),
     background_tasks: BackgroundTasks = None,
@@ -99,6 +103,9 @@ async def create_split_job(
             "max_chars": ai_max_chars,
             "min_chars": ai_min_chars,
         }.items() if value is not None}
+        # An explicit inline choice wins; absent means "use the settings page".
+        if ai_fallback_fixed is not None:
+            ai_options["fallback_fixed"] = ai_fallback_fixed
 
     size, overlap = split_service._limits(chunker, chunk_size, chunk_overlap)
     try:
@@ -107,11 +114,18 @@ async def create_split_job(
     except split_service.SplitError as exc:
         raise HTTPException(422, str(exc)) from exc
 
+    mineru_options = {key: value for key, value in {
+        "backend": mineru_backend or None,
+        "parse_method": mineru_parse_method or None,
+        "fallback": mineru_fallback,
+    }.items() if value not in (None, "")}
+
     job_id = uuid.uuid4().hex
     doc_id = split_service.new_doc_id()
     params = {"filename": filename, "chunker": chunker, "chunk_size": size,
               "chunk_overlap": overlap, "use_mineru": use_mineru,
-              "qa_pairs": qa_pairs, "ai_options": ai_options or {}}
+              "qa_pairs": qa_pairs, "ai_options": ai_options or {},
+              "mineru_options": mineru_options}
     create_job(job_id, "split", params)
     add_job_item(job_id, doc_id, filename)
     update_job(job_id, status="running", message="已接收文件")
@@ -130,7 +144,8 @@ async def create_split_job(
     background_tasks.add_task(
         run_split_job, job_id, doc_id, temp_path, filename, payload,
         file.content_type or "application/octet-stream", chunker, size, overlap,
-        ai_options, use_mineru, qa_pairs, qa_model or None)
+        ai_options, use_mineru, qa_pairs, qa_model or None,
+        mineru_options)
     return {"job_id": job_id, "document_id": doc_id, "filename": filename,
             "status": "queued", "chunker": chunker}
 
@@ -138,7 +153,8 @@ async def create_split_job(
 def run_split_job(job_id: str, doc_id: str, path: str, filename: str,
                   payload: bytes, content_type: str, chunker: str, size: int,
                   overlap: int, ai_options: dict | None, use_mineru: bool,
-                  qa_pairs: int, qa_model: str | None) -> None:
+                  qa_pairs: int, qa_model: str | None,
+                  mineru_options: dict | None = None) -> None:
     """Pool body of a split; the temp file is removed whatever happens."""
     def job():
         try:
@@ -146,7 +162,8 @@ def run_split_job(job_id: str, doc_id: str, path: str, filename: str,
                 job_id=job_id, doc_id=doc_id, filename=filename, path=path,
                 raw=payload, content_type=content_type, chunker=chunker,
                 chunk_size=size, chunk_overlap=overlap, ai_options=ai_options,
-                use_mineru=use_mineru, qa_pairs=qa_pairs, qa_model=qa_model)
+                use_mineru=use_mineru, mineru_options=mineru_options,
+                qa_pairs=qa_pairs, qa_model=qa_model)
             update_job(job_id, status="completed", message="切分完成")
         except Exception as exc:
             runtime.logger.exception("Split job failed job_id=%s", job_id)

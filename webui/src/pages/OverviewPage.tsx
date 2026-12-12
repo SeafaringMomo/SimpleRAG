@@ -2,15 +2,15 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import {
-  Database, FileText, HardDrive, MessagesSquare, RefreshCw, Save,
+  Database, FileText, MessagesSquare, RefreshCw, Save,
 } from 'lucide-react'
 import {
-  checkHealth, fetchConfig, fetchHealth, fetchStaging, saveModelSelection,
+  checkHealth, fetchConfig, fetchHealth, saveModelSelection,
 } from '../api/endpoints'
 import { get } from '../api/client'
 import type { HealthReport, Job } from '../api/types'
 import { useAppStore } from '../store'
-import { Badge, Card, Empty, formatBytes, formatTime } from '../components/ui'
+import { Badge, Card, Empty, formatTime } from '../components/ui'
 
 interface UsageSummary {
   calls: number
@@ -26,7 +26,6 @@ export default function OverviewPage() {
   const queryClient = useQueryClient()
   const toast = useAppStore(state => state.toast)
   const config = useQuery({ queryKey: ['config'], queryFn: fetchConfig })
-  const staging = useQuery({ queryKey: ['staging'], queryFn: fetchStaging })
   const usage = useQuery({ queryKey: ['usage-summary'], queryFn: () => get<UsageSummary>('/api/usage') })
   const jobs = useQuery({
     queryKey: ['jobs', 'all'],
@@ -62,19 +61,7 @@ export default function OverviewPage() {
         </div>
       </header>
 
-      <div className="grid grid--3">
-        <Card title="本地暂存区" hint="切分结果所在位置。">
-          <div className="row row--between">
-            <span className="row"><HardDrive size={15} /> {staging.data?.documents ?? '—'} 个文档</span>
-            <span className="mono small">{formatBytes(staging.data?.bytes ?? 0)}</span>
-          </div>
-          {staging.data?.path && (
-            <p className="field__hint mono" style={{ marginTop: 8 }}>
-              {staging.data.path}
-            </p>
-          )}
-        </Card>
-
+      <div className="grid grid--2">
         <ModelSelection config={config.data} />
 
         <Card title="Token 用量" hint="全部任务的累计值。">

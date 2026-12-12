@@ -28,6 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 
 from rag_workbench.config import settings
+from rag_workbench.core import runtime_settings
 from rag_workbench.parsing.document_parser import chunk_provenance, document_text
 from rag_workbench.services.chunking import Chunk
 
@@ -166,7 +167,7 @@ def split_semantic(document: dict, *, text: str | None = None,
 
 def estimate_calls(text: str, window_chars: int | None = None) -> int:
     """How many model calls a document of this size would cost."""
-    size = int(window_chars or settings.ai_chunk_window_chars)
+    size = int(window_chars or runtime_settings.ai_window_chars())
     return len(make_windows(text, size))
 
 
@@ -450,19 +451,24 @@ def _provenance(document: dict, body: str, contents: list[str]) -> list[dict | N
 
 def _fixed(document: dict, engine: str) -> list[Chunk]:
     from rag_workbench.services import chunking
-    return chunking.chunk_document(engine, document, settings.lightrag_chunk_token_size,
-                                   settings.lightrag_chunk_overlap_token_size)
+    return chunking.chunk_document(engine, document,
+                                   runtime_settings.chunk_token_size(),
+                                   runtime_settings.chunk_overlap_token_size())
 
 
 def _options(options: dict | None) -> dict:
     provided = options or {}
     return {
-        "model": provided.get("model") or settings.ai_chunk_model or settings.chat_model,
+        "model": provided.get("model") or runtime_settings.ai_model()
+                 or settings.chat_model,
         "window_chars": int(provided.get("window_chars")
-                            or settings.ai_chunk_window_chars),
-        "max_chars": int(provided.get("max_chars") or settings.ai_chunk_max_chars),
-        "min_chars": int(provided.get("min_chars") or settings.ai_chunk_min_chars),
-        "workers": int(provided.get("workers") or settings.ai_chunk_workers),
-        "fallback_fixed": provided.get("fallback_fixed",
-                                       settings.ai_chunk_fallback_fixed),
+                            or runtime_settings.ai_window_chars()),
+        "max_chars": int(provided.get("max_chars") or runtime_settings.ai_max_chars()),
+        "min_chars": int(provided.get("min_chars") or runtime_settings.ai_min_chars()),
+        "workers": int(provided.get("workers") or runtime_settings.ai_workers()),
+        # `fallback_fixed` may legitimately be False, so it cannot be folded by
+        # `or` — only an explicit value in `provided` wins.
+        "fallback_fixed": provided["fallback_fixed"]
+                          if "fallback_fixed" in provided
+                          else runtime_settings.ai_fallback_fixed(),
     }

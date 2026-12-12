@@ -17,6 +17,7 @@ import uuid
 from datetime import datetime, timezone
 
 from rag_workbench.config import settings
+from rag_workbench.core import runtime_settings
 from rag_workbench.core.usage_store import (add_job_item, connection, record_job_step,
                                         update_job, update_job_item)
 from rag_workbench.services import ai_chunking, chunking, qa, staging
@@ -94,7 +95,7 @@ def split_document(*, job_id: str, doc_id: str, filename: str, path: str,
     try:
         document = documents_service.parse_document(
             path, filename, raw, progress=_parse_progress(progress),
-            force_mineru=use_mineru)
+            force_mineru=use_mineru, mineru_options=mineru_options)
     except Exception as exc:
         step("parse", "failed", str(exc)[:300])
         update_job_item(job_id, doc_id, status="failed", error=str(exc)[:2000])
@@ -251,9 +252,9 @@ def estimate(text: str, *, chunker: str, chunk_size: int | None = None,
     """Cost preview for a document of this size, without calling a model."""
     if chunker == SPLITTER_AI:
         sizing = (ai_options or {})
-        window = int(sizing.get("window_chars") or settings.ai_chunk_window_chars)
+        window = int(sizing.get("window_chars") or runtime_settings.ai_window_chars())
         calls = ai_chunking.estimate_calls(text, window)
-        max_chars = int(sizing.get("max_chars") or settings.ai_chunk_max_chars)
+        max_chars = int(sizing.get("max_chars") or runtime_settings.ai_max_chars())
         chunks = max(1, (len(text) + max_chars - 1) // max_chars)
     else:
         size, _ = _limits(SPLITTER_FIXED, chunk_size, chunk_overlap)
@@ -275,12 +276,12 @@ def _normalise_chunker(value: str | None) -> str:
 
 def _limits(chunker: str, chunk_size: int | None, chunk_overlap: int | None) -> tuple[int, int]:
     if chunker == SPLITTER_AI:
-        size = int(chunk_size or settings.ai_chunk_max_chars)
+        size = int(chunk_size or runtime_settings.ai_max_chars())
         overlap = int(chunk_overlap or 0)
         return size, overlap
-    size = int(chunk_size or settings.lightrag_chunk_token_size)
+    size = int(chunk_size or runtime_settings.chunk_token_size())
     overlap = int(chunk_overlap if chunk_overlap is not None
-                  else settings.lightrag_chunk_overlap_token_size)
+                  else runtime_settings.chunk_overlap_token_size())
     return size, overlap
 
 

@@ -9,6 +9,7 @@ import logging
 import zipfile
 from datetime import datetime, timezone
 from rag_workbench.config import settings
+from rag_workbench.core import runtime_settings
 from rag_workbench.services.embedding import content_hash, delete_document_vectors, ensure_collection, insert_chunks, split_text
 from rag_workbench.core.object_keys import document_key
 from rag_workbench.core.object_store import put_file, remove_file
@@ -21,7 +22,8 @@ TEXT_EXTENSIONS = {".txt", ".md", ".markdown", ".csv", ".json", ".log"}
 
 
 def parse_document(path: str, filename: str, raw: bytes | None = None,
-                   progress=None, force_mineru: bool = False) -> dict:
+                   progress=None, force_mineru: bool = False,
+                   mineru_options: dict | None = None) -> dict:
     """Convert any supported file into the unified document JSON.
 
     Routing order: plain text → MinerU (when configured for the extension) →
@@ -34,7 +36,8 @@ def parse_document(path: str, filename: str, raw: bytes | None = None,
     MinerU is tried for every extension it supports, regardless of the
     extension-routing setting. Extensions it does not support (Markdown, plain
     text) still use the local parser, because sending them upstream can only
-    fail.
+    fail. `mineru_options` carries the split page's inline choices (backend,
+    parse method) and wins over the settings page for this one document.
     """
     from rag_workbench.parsing import document_parser, mineru_client
     ext = os.path.splitext(filename)[1].lower()
@@ -49,9 +52,14 @@ def parse_document(path: str, filename: str, raw: bytes | None = None,
                         and mineru_client.mineru_available()))
     if wants_mineru:
         try:
-            return mineru_client.parse_with_mineru(path, filename, raw, progress=progress)
+            return mineru_client.parse_with_mineru(path, filename, raw,
+                                                    progress=progress,
+                                                    overrides=mineru_options)
         except mineru_client.MinerUError as exc:
-            if not settings.mineru_fallback:
+            fallback = ((mineru_options or {}).get("fallback")
+                        if (mineru_options or {}).get("fallback") is not None
+                        else runtime_settings.mineru_fallback())
+            if not fallback:
                 raise
             logger.warning("MinerU unavailable, falling back to MarkItDown filename=%s error=%s",
                            filename, exc)
@@ -159,8 +167,9 @@ def _engine_chunk_defaults(engine: str, chunk_size: int | None,
     """
     from rag_workbench.services import engines
     if engines.normalize_engine(engine) == engines.ENGINE_LIGHTRAG:
-        size = settings.lightrag_chunk_token_size if chunk_size is None else chunk_size
-        overlap = (settings.lightrag_chunk_overlap_token_size
+        size = (runtime_settings.chunk_token_size()
+                if chunk_size is None else chunk_size)
+        overlap = (runtime_settings.chunk_overlap_token_size()
                    if chunk_overlap is None else chunk_overlap)
         return int(size), int(overlap)
     size = settings.chunk_size if chunk_size is None else chunk_size

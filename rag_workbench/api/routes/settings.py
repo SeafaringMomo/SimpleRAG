@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from rag_workbench.config import settings
+from rag_workbench.core import runtime_settings
 from rag_workbench.core.usage_store import delete_settings, get_setting, set_settings
 from rag_workbench.services import ai_chunking, chunking
 
@@ -18,35 +19,42 @@ router = APIRouter()
 # group → (key, default, type) for everything the UI may override.
 GROUPS: dict[str, dict[str, tuple[str, object, type]]] = {
     "chunking": {
-        "chunk_token_size": ("chunking.token_size", settings.lightrag_chunk_token_size, int),
-        "chunk_overlap_token_size": ("chunking.overlap",
+        "chunk_token_size": (runtime_settings.CHUNK_TOKEN_SIZE,
+                             settings.lightrag_chunk_token_size, int),
+        "chunk_overlap_token_size": (runtime_settings.CHUNK_OVERLAP,
                                      settings.lightrag_chunk_overlap_token_size, int),
     },
     "ai-chunking": {
-        "model": ("ai_chunking.model", settings.ai_chunk_model, str),
-        "window_chars": ("ai_chunking.window_chars", settings.ai_chunk_window_chars, int),
-        "max_chars": ("ai_chunking.max_chars", settings.ai_chunk_max_chars, int),
-        "min_chars": ("ai_chunking.min_chars", settings.ai_chunk_min_chars, int),
-        "workers": ("ai_chunking.workers", settings.ai_chunk_workers, int),
-        "fallback_fixed": ("ai_chunking.fallback_fixed",
+        "model": (runtime_settings.AI_MODEL, settings.ai_chunk_model, str),
+        "window_chars": (runtime_settings.AI_WINDOW_CHARS,
+                         settings.ai_chunk_window_chars, int),
+        "max_chars": (runtime_settings.AI_MAX_CHARS, settings.ai_chunk_max_chars, int),
+        "min_chars": (runtime_settings.AI_MIN_CHARS, settings.ai_chunk_min_chars, int),
+        "workers": (runtime_settings.AI_WORKERS, settings.ai_chunk_workers, int),
+        "fallback_fixed": (runtime_settings.AI_FALLBACK_FIXED,
                            settings.ai_chunk_fallback_fixed, bool),
     },
     "qa": {
-        "pairs_per_chunk": ("qa.pairs_per_chunk", settings.qa_pairs_per_chunk, int),
-        "max_pairs_per_chunk": ("qa.max_pairs_per_chunk",
+        "pairs_per_chunk": (runtime_settings.QA_PAIRS_PER_CHUNK,
+                            settings.qa_pairs_per_chunk, int),
+        "max_pairs_per_chunk": (runtime_settings.QA_MAX_PAIRS_PER_CHUNK,
                                 settings.qa_max_pairs_per_chunk, int),
-        "model": ("qa.model", settings.qa_model, str),
-        "workers": ("qa.workers", settings.qa_workers, int),
+        "model": (runtime_settings.QA_MODEL, settings.qa_model, str),
+        "workers": (runtime_settings.QA_WORKERS, settings.qa_workers, int),
     },
     "mineru": {
-        "backend": ("mineru.backend", settings.mineru_backend, str),
-        "parse_method": ("mineru.parse_method", settings.mineru_parse_method, str),
-        "lang": ("mineru.lang", settings.mineru_lang, str),
-        "formula_enable": ("mineru.formula_enable", settings.mineru_formula_enable, bool),
-        "table_enable": ("mineru.table_enable", settings.mineru_table_enable, bool),
-        "image_analysis": ("mineru.image_analysis", settings.mineru_image_analysis, bool),
-        "timeout": ("mineru.timeout", settings.mineru_timeout, int),
-        "fallback": ("mineru.fallback", settings.mineru_fallback, bool),
+        "backend": (runtime_settings.MINERU_BACKEND, settings.mineru_backend, str),
+        "parse_method": (runtime_settings.MINERU_PARSE_METHOD,
+                         settings.mineru_parse_method, str),
+        "lang": (runtime_settings.MINERU_LANG, settings.mineru_lang, str),
+        "formula_enable": (runtime_settings.MINERU_FORMULA,
+                           settings.mineru_formula_enable, bool),
+        "table_enable": (runtime_settings.MINERU_TABLE,
+                         settings.mineru_table_enable, bool),
+        "image_analysis": (runtime_settings.MINERU_IMAGE,
+                           settings.mineru_image_analysis, bool),
+        "timeout": (runtime_settings.MINERU_TIMEOUT, settings.mineru_timeout, int),
+        "fallback": (runtime_settings.MINERU_FALLBACK, settings.mineru_fallback, bool),
     },
     "ingest": {
         "bucket": ("ingest.bucket", settings.lightrag_minio_bucket, str),
