@@ -1,22 +1,12 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, FileUp, Loader2, RefreshCw, Trash2 } from 'lucide-react'
-import { del, download, get, post, postForm } from '../api/client'
-import { Badge, Card, Empty, formatBytes, formatTime } from '../components/ui'
+import { download } from '../api/client'
+import {
+  deleteConversion, fetchConversions, retryConversion, uploadConversions,
+} from '../api/endpoints'
+import { Badge, Card, Empty, formatTime } from '../components/ui'
 import { useAppStore } from '../store'
-
-interface Conversion {
-  id: string
-  filename: string
-  status: string
-  stage?: string
-  message?: string
-  error?: string | null
-  size_bytes?: number
-  engine?: string
-  created_at: string
-  updated_at: string
-}
 
 /** MinerU conversions: upload, follow, download the archives, index a result. */
 export default function ConversionsPage() {
@@ -26,18 +16,15 @@ export default function ConversionsPage() {
 
   const conversions = useQuery({
     queryKey: ['conversions'],
-    queryFn: () => get<Conversion[]>('/api/conversions?limit=50'),
-    refetchInterval: query => (query.state.data ?? []).some(item =>
+    queryFn: () => fetchConversions(),
+    // The row array lives in `items`; reading it as an array made `.some`
+    // throw inside render, which unmounted the whole shell.
+    refetchInterval: query => (query.state.data?.items ?? []).some(item =>
       item.status === 'processing' || item.status === 'indexing') ? 2000 : false,
   })
 
   const upload = useMutation({
-    mutationFn: () => {
-      const data = new FormData()
-      for (const file of files) data.append('files', file)
-      return postForm<{ batch_id: string; conversions: Conversion[] }>(
-        '/api/conversions', data)
-    },
+    mutationFn: () => uploadConversions(files),
     onSuccess: () => {
       toast('已提交转换', 'ok')
       setFiles([])
@@ -79,20 +66,20 @@ export default function ConversionsPage() {
       <Card title="转换记录">
         {conversions.isLoading ? <Empty>加载中…</Empty>
           : conversions.isError ? <Empty>{(conversions.error as Error).message}</Empty>
-            : (conversions.data?.length ?? 0) === 0 ? <Empty>还没有转换记录。</Empty>
+            : (conversions.data?.items.length ?? 0) === 0 ? <Empty>还没有转换记录。</Empty>
               : (
                 <table className="table">
                   <thead>
                     <tr>
                       <th>文件</th>
                       <th>状态</th>
-                      <th>大小</th>
+                      <th>字数</th>
                       <th>创建时间</th>
                       <th />
                     </tr>
                   </thead>
                   <tbody>
-                    {conversions.data!.map(item => (
+                    {conversions.data!.items.map(item => (
                       <tr key={item.id}>
                         <td>
                           {item.filename}
@@ -103,7 +90,7 @@ export default function ConversionsPage() {
                           )}
                         </td>
                         <td><StatusBadge status={item.status} /></td>
-                        <td className="num">{formatBytes(item.size_bytes ?? 0)}</td>
+                        <td className="num">{item.char_count ?? 0}</td>
                         <td className="small muted">{formatTime(item.created_at)}</td>
                         <td>
                           <div className="row" style={{ gap: 4 }}>
@@ -116,7 +103,7 @@ export default function ConversionsPage() {
                             )}
                             {item.status === 'failed' && (
                               <button className="btn btn--ghost btn--icon" title="重试"
-                                      onClick={() => post(`/api/conversions/${item.id}/retry`)
+                                      onClick={() => retryConversion(item.id)
                                         .then(() => queryClient.invalidateQueries({ queryKey: ['conversions'] }))
                                         .catch(error => toast((error as Error).message, 'error'))}>
                                 <RefreshCw size={15} />
@@ -125,7 +112,7 @@ export default function ConversionsPage() {
                             <button className="btn btn--ghost btn--icon" title="删除"
                                     onClick={() => {
                                       if (!window.confirm(`删除 ${item.filename}？`)) return
-                                      del(`/api/conversions/${item.id}`)
+                                      deleteConversion(item.id)
                                         .then(() => queryClient.invalidateQueries({ queryKey: ['conversions'] }))
                                         .catch(error => toast((error as Error).message, 'error'))
                                     }}>

@@ -136,11 +136,6 @@ export interface IngestJobResponse {
   documents: number
 }
 
-export interface StagingUsage {
-  path: string
-  documents: number
-  bytes: number
-}
 
 /** `/api/storage`: runtime overrides layered over the `.env` defaults. */
 export interface StorageEndpoint {
@@ -264,4 +259,31 @@ export interface AppConfig {
   mineru_extensions: string[]
   mineru_async: boolean
   conversion_workers: number
+}
+
+/** One MinerU conversion row; `GET /api/conversions` returns these in `items`. */
+export interface Conversion {
+  id: string
+  batch_id: string
+  filename: string
+  status: string
+  stage?: string
+  message?: string
+  error?: string | null
+  converter?: string
+  page_count?: number
+  block_count?: number
+  char_count?: number
+  image_count?: number
+  document_id?: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** The list route wraps the rows together with the parser's configuration. */
+export interface ConversionList {
+  mineru_configured: boolean
+  mineru_async: boolean
+  mineru_extensions: string[]
+  items: Conversion[]
 }

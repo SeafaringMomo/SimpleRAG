@@ -1,5 +1,6 @@
-import { lazy, Suspense } from 'react'
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { lazy, Suspense, type ReactNode } from 'react'
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import PageBoundary from './components/PageBoundary'
 import Shell from './components/Shell'
 import OverviewPage from './pages/OverviewPage'
 import SplitPage from './pages/SplitPage'
@@ -17,25 +18,33 @@ const GraphPage = lazy(() => import('./pages/GraphPage'))
 /**
  * Route table. The two-page knowledge-base flow is the primary path:
  * `/split` writes a local chunk set, `/ingest` decides where it is written.
+ *
+ * Every page sits inside a `PageBoundary` keyed by the current path: a render
+ * error shows an in-page message and navigating away recovers, instead of the
+ * whole shell unmounting into a blank screen.
  */
 export default function App() {
+  const { pathname } = useLocation()
+  const page = (element: ReactNode) => (
+    <PageBoundary resetKey={pathname}>{element}</PageBoundary>
+  )
   return (
     <Routes>
       <Route element={<Shell />}>
-        <Route index element={<OverviewPage />} />
-        <Route path="split" element={<SplitPage />} />
-        <Route path="ingest" element={<IngestPage />} />
-        <Route path="graph" element={
+        <Route index element={page(<OverviewPage />)} />
+        <Route path="split" element={page(<SplitPage />)} />
+        <Route path="ingest" element={page(<IngestPage />)} />
+        <Route path="graph" element={page(
           <Suspense fallback={<div className="empty">加载图谱组件…</div>}>
             <GraphPage />
           </Suspense>
-        } />
-        <Route path="chat" element={<ChatPage />} />
-        <Route path="conversions" element={<ConversionsPage />} />
-        <Route path="usage" element={<UsagePage />} />
-        <Route path="settings" element={<SettingsPage />} />
-        <Route path="settings/:group" element={<SettingsPage />} />
-        <Route path="storage" element={<StoragePage />} />
+        )} />
+        <Route path="chat" element={page(<ChatPage />)} />
+        <Route path="conversions" element={page(<ConversionsPage />)} />
+        <Route path="usage" element={page(<UsagePage />)} />
+        <Route path="settings" element={page(<SettingsPage />)} />
+        <Route path="settings/:group" element={page(<SettingsPage />)} />
+        <Route path="storage" element={page(<StoragePage />)} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
