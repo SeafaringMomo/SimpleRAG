@@ -182,7 +182,7 @@ webui/                 React 19 + TypeScript frontend (has a build step)
   dist/                build output, mounted at / by FastAPI
 scripts/               operational notebooks
 tests/
-LightRAG/              upstream LightRAG source (git-ignored; imported from sys.path at runtime)
+LightRAG/              trimmed LightRAG source (MIT, vendored; imported from sys.path at runtime)
 ```
 
 ## Retrieval engines: native / LightRAG
@@ -243,7 +243,8 @@ scripts/slim_lightrag.sh                           # optional: drop the server U
 `lightrag` package wins; otherwise `LightRAG/` is inserted into `sys.path` and
 imported; with neither, it raises and names the expected path. So no
 `lightrag-hku` dependency and no `lightrag-server` are needed. `LightRAG/` is a
-git-ignored third-party tree, not part of this repository.
+trimmed copy (MIT) **checked into this repository**; see `LightRAG/VENDOR.md` for
+what was removed and how to re-sync.
 
 Settings (`.env`):
 
@@ -316,7 +317,7 @@ cd ../rag-store && RAG_STORE_MCP_ENABLED=true .venv/bin/python -m rag_store.gate
 .venv/bin/python app.py
 ```
 
-The gateway listens on `127.0.0.1:8765` by default, mounting `/mcp/vector` and `/mcp/object`, plus `/healthz`, `/metrics` and a `/v1` REST surface for stacks that do not speak MCP. The workbench's port, token and inline-limit defaults must match the gateway's `.env`: rag-store currently runs on port 1578 with a non-default token, so without an explicit override every storage call fails at "MCP session could not be opened" — indistinguishable from the gateway being down.
+The gateway listens on `127.0.0.1:8765` by default, mounting `/mcp/vector` and `/mcp/object`, plus `/healthz`, `/metrics` and a `/v1` REST surface for stacks that do not speak MCP. **The MCP mounts are off by default** (`RAG_STORE_MCP_ENABLED=false`); while they are off `/mcp/*` answers 404, so the gateway must be started with `RAG_STORE_MCP_ENABLED=true` for the workbench. The workbench's port, token and inline-limit values must match the gateway's `.env`; a mismatch shows up as "MCP session could not be opened", indistinguishable from the gateway being down.
 
 The workbench reads only the connection values from its own `.env` (`RAG_STORE_PUBLIC_URL` or `RAG_STORE_GATEWAY_HOST`/`RAG_STORE_GATEWAY_PORT`, `RAG_STORE_AUTH_MODE`, `RAG_STORE_DEV_TOKEN`, `RAG_STORE_MAX_INLINE_KB`), and **those must match the gateway's `.env`**. `RAG_STORE_STORAGE_MODE=gateway` (the default) routes storage through the gateway; `direct` falls back to the Milvus / MinIO SDKs.
 

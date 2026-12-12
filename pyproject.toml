@@ -37,10 +37,10 @@ dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",
 ]
-# LightRAG is deliberately NOT a dependency. It is a sibling checkout under the
-# project root (`LightRAG/`) imported at runtime by
+# LightRAG is deliberately NOT a dependency. A trimmed copy is vendored under
+# the project root (`LightRAG/`, MIT) and imported at runtime by
 # `rag_workbench.services.lightrag_runtime`; the workbench only needs the
-# `lightrag` package, not its server entry point or web UI. See AGENTS.md.
+# `lightrag` package, not its server entry point or web UI. See LightRAG/VENDOR.md.
 
 # The application package only. The storage layer (`rag-store`) is a separate
 # service with its own repository, `.env` and entry point; the workbench reaches

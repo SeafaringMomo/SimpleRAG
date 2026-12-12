@@ -40,7 +40,7 @@ webui/                 React 19 + TypeScript UI, built to dist/ and served at /
   src/styles/          tokens.css + app.css
 scripts/               operational notebooks
 tests/
-LightRAG/              upstream checkout, imported from sys.path at runtime, git-ignored
+LightRAG/              vendored trimmed LightRAG (MIT), imported from sys.path at runtime
 ```
 
 `pyproject.toml` packages only `rag_workbench` and declares only this app's entry
@@ -62,8 +62,9 @@ The virtualenv is `.venv` in the project root. It has **no pip**; install with
 Optional extras: `uv sync --extra dev`.
 
 LightRAG is not a dependency: `services/lightrag_runtime.py` imports it from the
-sibling `LightRAG/` checkout (an installed `lightrag` package wins if present).
-`scripts/slim_lightrag.sh` trims the checkout's server UI, tests and examples.
+vendored `LightRAG/` tree checked into this repository (an installed `lightrag`
+package wins if present). It is a trimmed MIT copy — see `LightRAG/VENDOR.md`;
+`scripts/slim_lightrag.sh` re-trims a fresh upstream tree.
 
 Frontend (needs Node 20+):
 
@@ -245,5 +246,6 @@ repository's `.env`.
 - Commit messages in English, conventional prefix (`feat:`, `fix:`, `refactor:`,
   `docs:`, `test:`, `chore:`).
 - `.env` and everything it holds are **never** committed. `data/`, `logs/`,
-  `*.sqlite3`, `*.log`, `.venv/` and `LightRAG/` are git-ignored.
+  `*.sqlite3`, `*.log` and `.venv/` are git-ignored. `LightRAG/` **is** committed
+  (trimmed, MIT — see `LightRAG/VENDOR.md`).
 - Push only when asked.

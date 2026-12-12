@@ -167,7 +167,7 @@ webui/                 React 19 + TypeScript 前端（有构建步骤）
   dist/                构建产物，由 FastAPI 挂到 /
 scripts/               运维 notebook
 tests/
-LightRAG/              上游 LightRAG 源码（git-ignored；运行时由 sys.path 直接 import）
+LightRAG/              裁剪版 LightRAG 源码（MIT，随仓库提供；运行时由 sys.path 直接 import）
 ```
 
 ## 检索引擎：原生 / LightRAG
@@ -221,7 +221,8 @@ scripts/slim_lightrag.sh                           # 可选：删掉 server 前�
 `rag_workbench/services/lightrag_runtime.py` 在运行时解析：先看是否已安装 `lightrag`
 包，没有就把 `LightRAG/` 插进 `sys.path` 再 import；两者都没有时报错并指出期望路径。
 因此本仓库不需要 `lightrag-hku` 依赖，也不用 `lightrag-server`。`LightRAG/` 是
-git-ignored 的第三方源码，不属于本仓库。
+**随仓库一起提供**的裁剪版源码（MIT，见 `LightRAG/VENDOR.md`），已删掉 server、
+前端与测试；升级方式见该文件。
 
 配置项（`.env`）：
 
@@ -292,9 +293,10 @@ RAG_STORE_MCP_ENABLED=true .venv/bin/python -m rag_store.gateway.main
 ```
 
 网关默认 `127.0.0.1:8765`，提供 `/v1`、`/healthz`、`/metrics`；开启 MCP 后另有
-`/mcp/vector`、`/mcp/object`、`/mcp/graph`。工作台的端口、token、内联上限默认值
-必须与网关的 `.env` 一致——当前 rag-store 的 `.env` 用的是 1578 端口和一个非默认
-token，不显式覆盖会在“MCP 会话打不开”处失败，表现与网关没启动相同。
+`/mcp/vector`、`/mcp/object`、`/mcp/graph`。**MCP 挂载默认关闭**（
+`RAG_STORE_MCP_ENABLED=false`），关闭时 `/mcp/*` 返回 404——工作台只走 MCP，所以
+网关必须以 `RAG_STORE_MCP_ENABLED=true` 启动。工作台的端口、token、内联上限必须与
+网关的 `.env` 一致；不一致时表现为“MCP 会话打不开”，与网关没启动相同。
 
 工作台只读 `.env` 里「存储网关」段的连接值（`RAG_STORE_PUBLIC_URL` 或
 `RAG_STORE_GATEWAY_HOST`/`RAG_STORE_GATEWAY_PORT`、`RAG_STORE_AUTH_MODE`、

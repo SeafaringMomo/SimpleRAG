@@ -22,10 +22,8 @@ webui/node_modules/
 data/
 logs/
 
-# Upstream LightRAG checkout, used as an editable install (`uv pip install -e LightRAG`)
-# and declared as the optional `lightrag` extra. It is not part of this repo's code:
-# a 33 MB third-party tree whose own history lives upstream.
-LightRAG/
+# LightRAG is vendored (trimmed, MIT) so a fresh clone runs without a second
+# checkout; see LightRAG/VENDOR.md and scripts/slim_lightrag.sh.
 *.sqlite3
 *.log
 
